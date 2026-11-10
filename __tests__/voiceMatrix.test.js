@@ -2,6 +2,7 @@
 const filesystem_library = require('fs');
 const path_library = require('path');
 
+const helpersContent = filesystem_library.readFileSync(path_library.resolve(__dirname, '../renderer/js/modules/voice_matrix_pure_helpers.js'), 'utf8');
 const scriptContent = filesystem_library.readFileSync(path_library.resolve(__dirname, '../renderer/js/voiceMatrix.js'), 'utf8');
 
 describe('Voice Anchor Pipeline', () => {
@@ -42,6 +43,7 @@ describe('Voice Anchor Pipeline', () => {
 
     // Evaluate script in the Jest jsdom window context
     // This allows functions like promote_test_take_to_anchor to be attached globally
+    window.eval(helpersContent);
     window.eval(scriptContent);
     
     window.original_populate_cards = window.populate_voice_matrix_configuration_cards;
@@ -180,7 +182,33 @@ describe('Voice Anchor Pipeline', () => {
     });
   });
 
-  describe('modify_character_gender(), modify_character_age(), and modify_character_voice_mapping_template()', () => {
+  describe('modify_character_gender(), modify_character_type(), modify_character_age(), and modify_character_voice_mapping_template()', () => {
+    it('successfully updates character entity type independently without altering voice timbre register', () => {
+      const char1 = window.active_loaded_project_state_object.voiceMapping["Character 1"];
+      char1.gender = "Male";
+
+      modify_character_type("Character 1", "Machine");
+
+      expect(char1.characterType).toBe("Machine");
+      // Gender / vocal register remains unchanged
+      expect(char1.gender).toBe("Male");
+      expect(window.trigger_project_state_disk_flush).toHaveBeenCalled();
+      expect(window.populate_voice_matrix_configuration_cards).toHaveBeenCalled();
+    });
+
+    it('successfully updates vocal register independently without altering character entity type', () => {
+      const char1 = window.active_loaded_project_state_object.voiceMapping["Character 1"];
+      char1.characterType = "Machine";
+
+      modify_character_gender("Character 1", "Asexual");
+
+      expect(char1.gender).toBe("Asexual");
+      // Character entity type remains Machine!
+      expect(char1.characterType).toBe("Machine");
+      expect(window.trigger_project_state_disk_flush).toHaveBeenCalled();
+      expect(window.populate_voice_matrix_configuration_cards).toHaveBeenCalled();
+    });
+
     it('successfully updates character gender and triggers UI update', () => {
       modify_character_gender("Character 1", "Female");
       
@@ -206,6 +234,16 @@ describe('Voice Anchor Pipeline', () => {
       expect(updated_character_details.voice).toBe("Serena");
       expect(window.trigger_project_state_disk_flush).toHaveBeenCalled();
       expect(window.populate_voice_matrix_configuration_cards).toHaveBeenCalled();
+    });
+
+    it('successfully updates character directorial and performance notes and triggers disk flush', () => {
+      const sample_note = "Ancient Culture drone around four thousand years old. Warm, resonant baritone with a slow rumbling chuckle.";
+      modify_character_directorial_notes("Character 1", sample_note);
+
+      const updated_character_details = window.active_loaded_project_state_object.voiceMapping["Character 1"];
+      expect(updated_character_details.directorialNotes).toBe(sample_note);
+      expect(updated_character_details.notes).toBe(sample_note);
+      expect(window.trigger_project_state_disk_flush).toHaveBeenCalled();
     });
   });
 
@@ -336,7 +374,7 @@ describe('Voice Anchor Pipeline', () => {
   });
 
   describe('AuK Voice Clone & Flip Tab Controls', () => {
-    it('successfully flips character synthesis mode between seed and auk_clone', () => {
+    it('successfully flips character synthesis mode between auk_design and auk_clone', () => {
       set_character_synthesis_mode("Character 1", "auk_clone");
 
       const characterData = window.active_loaded_project_state_object.voiceMapping["Character 1"];
@@ -345,9 +383,9 @@ describe('Voice Anchor Pipeline', () => {
       expect(window.trigger_project_state_disk_flush).toHaveBeenCalled();
       expect(window.populate_voice_matrix_configuration_cards).toHaveBeenCalled();
 
-      set_character_synthesis_mode("Character 1", "seed");
-      expect(characterData.synthesisMode).toBe("seed");
-      expect(characterData.workflowType).toBe("design");
+      set_character_synthesis_mode("Character 1", "auk_design");
+      expect(characterData.synthesisMode).toBe("auk_design");
+      expect(characterData.workflowType).toBe("auk_instruct_tts");
     });
 
     it('loads external reference audio and sets up AuK clone profile', async () => {
@@ -368,7 +406,7 @@ describe('Voice Anchor Pipeline', () => {
       expect(window.populate_voice_matrix_configuration_cards).toHaveBeenCalled();
     });
 
-    it('removes reference audio and reverts character profile to seed mode', () => {
+    it('removes reference audio and reverts character profile to auk_design mode', () => {
       const characterData = window.active_loaded_project_state_object.voiceMapping["Character 1"];
       characterData.referenceAudioPath = "/mock/path.wav";
       characterData.synthesisMode = "auk_clone";
@@ -376,8 +414,8 @@ describe('Voice Anchor Pipeline', () => {
       trigger_character_reference_audio_remove("Character 1");
 
       expect(characterData.referenceAudioPath).toBeUndefined();
-      expect(characterData.synthesisMode).toBe("seed");
-      expect(characterData.workflowType).toBe("design");
+      expect(characterData.synthesisMode).toBe("auk_design");
+      expect(characterData.workflowType).toBe("auk_instruct_tts");
       expect(window.trigger_project_state_disk_flush).toHaveBeenCalled();
       expect(window.populate_voice_matrix_configuration_cards).toHaveBeenCalled();
     });
@@ -478,6 +516,104 @@ describe('Voice Anchor Pipeline', () => {
       expect(lockBtn.textContent).toContain("Voice Locked In (Active Anchor)");
       expect(lockBtn.classList.contains("border-gold-glow")).toBe(true);
       expect(lockBtn.classList.contains("text-gold")).toBe(true);
+    });
+  });
+
+  describe('assign_unique_character_timeline_color()', () => {
+    it('assigns unique, distinct timeline colors without collisions', () => {
+      const voiceMapping = {
+        "Narrator": { colorCode: "#485F86" }
+      };
+
+      // Assign colors to 5 newly discovered characters
+      const char1Color = assign_unique_character_timeline_color(voiceMapping, "Gurgeh");
+      voiceMapping["Gurgeh"] = { colorCode: char1Color };
+
+      const char2Color = assign_unique_character_timeline_color(voiceMapping, "Flere-Imsaho");
+      voiceMapping["Flere-Imsaho"] = { colorCode: char2Color };
+
+      const char3Color = assign_unique_character_timeline_color(voiceMapping, "Yay");
+      voiceMapping["Yay"] = { colorCode: char3Color };
+
+      const char4Color = assign_unique_character_timeline_color(voiceMapping, "Chamlis");
+      voiceMapping["Chamlis"] = { colorCode: char4Color };
+
+      const allColors = [
+        voiceMapping["Narrator"].colorCode.toLowerCase(),
+        char1Color.toLowerCase(),
+        char2Color.toLowerCase(),
+        char3Color.toLowerCase(),
+        char4Color.toLowerCase()
+      ];
+
+      // Verify all colors are valid hex codes
+      allColors.forEach(c => {
+        expect(c).toMatch(/^#[0-9a-f]{6}$/i);
+      });
+
+      // Verify no collisions (all 5 colors must be strictly unique)
+      const uniqueColors = new Set(allColors);
+      expect(uniqueColors.size).toBe(5);
+    });
+
+    it('handles large casts (> 25 characters) by generating distinct hues without collisions', () => {
+      const largeVoiceMapping = {
+        "Narrator": { colorCode: "#485F86" }
+      };
+
+      const characterNames = Array.from({ length: 30 }, (_, i) => `Character_${i + 1}`);
+      for (const name of characterNames) {
+        const assignedColor = assign_unique_character_timeline_color(largeVoiceMapping, name);
+        expect(assignedColor).toMatch(/^#[0-9a-f]{6}$/i);
+        largeVoiceMapping[name] = { colorCode: assignedColor };
+      }
+
+      const allAssignedColors = Object.values(largeVoiceMapping).map(c => c.colorCode.toLowerCase());
+      const uniqueColors = new Set(allAssignedColors);
+      expect(uniqueColors.size).toBe(31); // Narrator + 30 characters
+    });
+  });
+
+  describe('Voice Design Engine Selection (AuK Instruct vs AuK Clone)', () => {
+    it('switches between AuK Voice Design and AuK Voice Clone via set_character_synthesis_mode', () => {
+      const char1 = window.active_loaded_project_state_object.voiceMapping["Character 1"];
+
+      // Select AuK Voice Design
+      set_character_synthesis_mode("Character 1", "auk_design");
+      expect(char1.synthesisMode).toBe("auk_design");
+      expect(char1.workflowType).toBe("auk_instruct_tts");
+
+      // Select AuK Voice Clone
+      set_character_synthesis_mode("Character 1", "auk_clone");
+      expect(char1.synthesisMode).toBe("auk_clone");
+      expect(char1.workflowType).toBe("auk_voice_clone");
+    });
+
+    it('updates workflowType and synthesisMode synchronously via modify_character_workflow_type', () => {
+      const char1 = window.active_loaded_project_state_object.voiceMapping["Character 1"];
+
+      modify_character_workflow_type("Character 1", "auk_instruct_tts");
+      expect(char1.workflowType).toBe("auk_instruct_tts");
+      expect(char1.synthesisMode).toBe("auk_design");
+
+      modify_character_workflow_type("Character 1", "auk_voice_clone");
+      expect(char1.workflowType).toBe("auk_voice_clone");
+      expect(char1.synthesisMode).toBe("auk_clone");
+    });
+
+    it('renders mode switch buttons and appropriate badges for AuK Voice Design and Clone', () => {
+      document.body.innerHTML = `<div id="voice_matrix_cards_grid"></div>`;
+      const char1 = window.active_loaded_project_state_object.voiceMapping["Character 1"];
+
+      // Test AuK design rendering
+      char1.synthesisMode = "auk_design";
+      char1.workflowType = "auk_instruct_tts";
+      window.original_populate_cards();
+
+      expect(document.body.innerHTML).toContain("🎙️ AuK Voice Design");
+      expect(document.body.innerHTML).toContain("🧬 AuK Voice Clone");
+      expect(document.body.innerHTML).toContain("Voice Seed (AuK Instruct)");
+      expect(document.body.innerHTML).toContain("🎙️ Generate Test Phrase (AuK Voice Design)");
     });
   });
 });

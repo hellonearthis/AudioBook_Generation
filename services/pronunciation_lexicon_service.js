@@ -170,32 +170,61 @@ function apply_pronunciation_lexicon(original_text_passage, lexicon_collection) 
 }
 
 /**
- * WHAT: Loads the persistent pronunciation lexicon from `<project>/lexicon.json`.
- * WHY: Preserves custom dictionary definitions across project editing sessions.
+ * WHAT: Loads the persistent pronunciation lexicon from `<project>/lexicon.json` and `<project>/project_state.json`.
+ * WHY: Preserves custom dictionary definitions across project editing sessions and synchronizes
+ *      Line Inspector phonetic overrides with the global project lexicon.
  * 
  * @param {string} project_root_directory_path 
  * @returns {Array<Object>} Loaded lexicon entries array.
  */
 function load_project_lexicon_from_disk(project_root_directory_path) {
+  let combined_entries_list = [];
   const lexicon_file_storage_path = path_library.join(project_root_directory_path, "lexicon.json");
-  if (!filesystem_library.existsSync(lexicon_file_storage_path)) {
-    return [];
+
+  // Layer 1: Dedicated lexicon.json if present
+  if (filesystem_library.existsSync(lexicon_file_storage_path)) {
+    try {
+      const serialized_lexicon_content = filesystem_library.readFileSync(lexicon_file_storage_path, "utf-8");
+      const parsed_lexicon_payload = JSON.parse(serialized_lexicon_content);
+      if (Array.isArray(parsed_lexicon_payload)) {
+        combined_entries_list = parsed_lexicon_payload.map(normalize_lexicon_entry).filter(Boolean);
+      } else if (parsed_lexicon_payload && Array.isArray(parsed_lexicon_payload.entries)) {
+        combined_entries_list = parsed_lexicon_payload.entries.map(normalize_lexicon_entry).filter(Boolean);
+      }
+    } catch (file_read_exception) {
+      console.error("Failed to load project lexicon from disk:", file_read_exception);
+    }
   }
 
-  try {
-    const serialized_lexicon_content = filesystem_library.readFileSync(lexicon_file_storage_path, "utf-8");
-    const parsed_lexicon_payload = JSON.parse(serialized_lexicon_content);
-    if (Array.isArray(parsed_lexicon_payload)) {
-      return parsed_lexicon_payload.map(normalize_lexicon_entry).filter(Boolean);
+  // Layer 2: Global pronunciationDictionary from project_state.json
+  const project_state_file_path = path_library.join(project_root_directory_path, "project_state.json");
+  if (filesystem_library.existsSync(project_state_file_path)) {
+    try {
+      const serialized_project_state = filesystem_library.readFileSync(project_state_file_path, "utf-8");
+      const parsed_project_state = JSON.parse(serialized_project_state);
+      if (parsed_project_state && parsed_project_state.pronunciationDictionary && typeof parsed_project_state.pronunciationDictionary === "object") {
+        for (const [key_term, replacement_val] of Object.entries(parsed_project_state.pronunciationDictionary)) {
+          // Add if not already explicitly specified in lexicon.json
+          const already_present = combined_entries_list.some(
+            (entry) => entry.target_word.toLowerCase() === key_term.toLowerCase()
+          );
+          if (!already_present) {
+            const raw_entry_payload = typeof replacement_val === "string"
+              ? { target_word: key_term, replacement: replacement_val }
+              : { target_word: key_term, ...replacement_val };
+            const normalized_entry = normalize_lexicon_entry(raw_entry_payload);
+            if (normalized_entry) {
+              combined_entries_list.push(normalized_entry);
+            }
+          }
+        }
+      }
+    } catch (state_read_exception) {
+      // Non-fatal if project_state.json is temporarily locked or incomplete
     }
-    if (parsed_lexicon_payload && Array.isArray(parsed_lexicon_payload.entries)) {
-      return parsed_lexicon_payload.entries.map(normalize_lexicon_entry).filter(Boolean);
-    }
-    return [];
-  } catch (file_read_exception) {
-    console.error("Failed to load project lexicon from disk:", file_read_exception);
-    return [];
   }
+
+  return combined_entries_list;
 }
 
 /**

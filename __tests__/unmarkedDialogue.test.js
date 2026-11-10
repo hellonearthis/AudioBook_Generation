@@ -11,6 +11,10 @@ jest.mock("../services/service_health_service", () => {
   };
 });
 
+const editor_card_templates_content = filesystem_library.readFileSync(
+  path_library.resolve(__dirname, "../renderer/js/modules/editor_card_templates.js"),
+  "utf8"
+);
 const editor_script_content = filesystem_library.readFileSync(
   path_library.resolve(__dirname, "../renderer/js/editor.js"),
   "utf8"
@@ -74,7 +78,7 @@ describe("Unmarked Dialogue / Literary Mode (Decoupled Stage 2A & 2B)", () => {
     window.configuration_attribution_engine = "laya";
     window.configuration_unmarked_dialogue = true;
 
-    window.eval(app_script_content + "\n" + editor_script_content);
+    window.eval(editor_card_templates_content + "\n" + app_script_content + "\n" + editor_script_content);
   });
 
   afterEach(() => {
@@ -164,8 +168,8 @@ describe("Unmarked Dialogue / Literary Mode (Decoupled Stage 2A & 2B)", () => {
     });
   });
 
-  describe("Backend Arm 3 Joint Routing & Resilient Fallback (laya_clm_service)", () => {
-    const { register_laya_clm_handlers } = require("../services/laya_clm_service");
+  describe("Backend Arm 3 Joint Routing & Resilient Fallback (laya_service)", () => {
+    const { register_laya_handlers } = require("../services/laya_service");
     const service_health_service = require("../services/service_health_service");
 
     let mockIpcMain;
@@ -191,7 +195,7 @@ describe("Unmarked Dialogue / Literary Mode (Decoupled Stage 2A & 2B)", () => {
       ]);
       const mockDetectSpans = jest.fn();
 
-      register_laya_clm_handlers(mockIpcMain, () => mockDetectSpans, () => mockDetectJoint);
+      register_laya_handlers(mockIpcMain, () => mockDetectSpans, () => mockDetectJoint);
       const layaHandler = handlersMap["ai:laya-attribute"];
       expect(layaHandler).toBeDefined();
 
@@ -224,7 +228,7 @@ describe("Unmarked Dialogue / Literary Mode (Decoupled Stage 2A & 2B)", () => {
         { type: "dialogue", text: "We need water." }
       ]);
 
-      register_laya_clm_handlers(mockIpcMain, () => mockDetectSpans, () => mockDetectJoint);
+      register_laya_handlers(mockIpcMain, () => mockDetectSpans, () => mockDetectJoint);
       const layaHandler = handlersMap["ai:laya-attribute"];
 
       const result = await layaHandler({}, {
@@ -247,7 +251,7 @@ describe("Unmarked Dialogue / Literary Mode (Decoupled Stage 2A & 2B)", () => {
         { type: "narrator", text: "He walked slowly." }
       ]);
 
-      register_laya_clm_handlers(mockIpcMain, () => mockDetectSpans, () => mockDetectJoint);
+      register_laya_handlers(mockIpcMain, () => mockDetectSpans, () => mockDetectJoint);
       const layaHandler = handlersMap["ai:laya-attribute"];
 
       const result = await layaHandler({}, {
@@ -272,7 +276,7 @@ describe("Unmarked Dialogue / Literary Mode (Decoupled Stage 2A & 2B)", () => {
       ]);
       const mockDetectSpans = jest.fn();
 
-      register_laya_clm_handlers(mockIpcMain, () => mockDetectSpans, () => mockDetectJoint);
+      register_laya_handlers(mockIpcMain, () => mockDetectSpans, () => mockDetectJoint);
       const layaHandler = handlersMap["ai:laya-attribute"];
 
       const mockSender = { send: jest.fn() };

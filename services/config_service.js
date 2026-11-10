@@ -3,7 +3,7 @@
 // =========================================================================
 // WHAT: Centralized service for loading user configurations, environment variables,
 //       and dynamically resolving paths to local AI microservices (ComfyUI, llama.cpp,
-//       Laya, and CLM) across Windows, macOS, and Linux without hardcoded user directories.
+//       and Laya) across Windows, macOS, and Linux without hardcoded user directories.
 // WHY: Eliminates hardcoded paths (e.g. C:\Users\Desktop-Dev) and enables portable,
 //       zero-friction setup on any developer workstation or OS.
 
@@ -127,6 +127,13 @@ function get_resolved_configuration() {
     comfyui_path: resolved_comfyui_path,
     llama_path: resolved_llama_path,
     laya_path: resolved_laya_path,
+    laya_onnx_path: file_config.laya_onnx_path || process.env.LAYA_ONNX_PATH || dot_env.LAYA_ONNX_PATH || (
+      resolved_laya_path && filesystem_library.existsSync(path_library.join(resolved_laya_path, "laya_eager_b1_s512_k32.onnx"))
+        ? path_library.join(resolved_laya_path, "laya_eager_b1_s512_k32.onnx")
+        : (resolved_laya_path && filesystem_library.existsSync(path_library.join(resolved_laya_path, "laya_eager_b1_s512_k16.onnx"))
+            ? path_library.join(resolved_laya_path, "laya_eager_b1_s512_k16.onnx")
+            : null)
+    ),
 
     // Platform Metadata
     is_windows,

@@ -7,14 +7,12 @@ A local, offline desktop application built using **Electron**, designed to autom
 ## Key Features
 
 *   **Global Cast Discovery (Pass 1)**: Automatically reads sample book excerpts to discover characters, personality dynamics, age groups, and gender presets using local LLMs (`llama-server.exe` on port 8081).
-*   **Sub-25ms Laya Dialogue Attribution (Pass 2)**: Replaces slow autoregressive LLM token generation with **Laya's non-autoregressive ModernBERT classifier**, executing quote attribution in **~18–25ms per line**.
+*   **Sub-25ms Laya Dialogue Attribution (Pass 2)**: Replaces slow autoregressive LLM token generation with **Laya's non-autoregressive ModernBERT classifier**, executing quote attribution in **~18–25ms per line** with turn-history injection.
 *   **📖 Unmarked Dialogue / Literary Prose Mode**: First-class support for quotation-free prose (e.g., Cormac McCarthy, James Joyce). Provides two complementary execution arms:
     *   **Arm 3 (Joint 1-Pass LLM)**: Single-pass joint boundary detection, speaker attribution, and emotional staging with non-blocking background **Shadow QC Gate** verification against Laya.
     *   **Arm 2 (Decoupled Stage 2A & 2B)**: Local LLM or syntactic speech-tag rules for boundary detection followed by sub-25ms Laya ModernBERT classification.
 *   **Multi-Engine Attribution Selector**: Switch dynamically between:
-    *   `⚡ Laya Fast (~20ms)`: Ultra-fast ModernBERT classification against the active Voice Matrix cast list.
-    *   `🎯 CLM-8B System One (~100ms)`: High-capacity contrastive language model (running locally on port 8700) powered by Qwen3-8B embeddings for nuanced literary prose.
-    *   `⚡🎯 Cascade (Laya → CLM)`: High-throughput Laya pass with automatic contrastive escalation to CLM-8B whenever speaker confidence falls below 85%.
+    *   `⚡ Laya Fast (~20ms)`: Ultra-fast ModernBERT classification with conversational turn-history awareness against active Voice Matrix cast profiles. Borderline lines (<85% confidence) escalate automatically to `llama.cpp`.
     *   `⚡🧠 Hybrid (Laya + llama)`: Sub-second attribution with automatic fallback to llama-server if Laya is offline.
     *   `🧠 llama.cpp (Deep LLM)`: Full generative LLM parsing via local GGUF models.
 *   **Integrated Emotional Staging & Energy Scoring (Pass 3)**: Analyzes dialogue context to classify acting delivery across an 8-state AuK emotion palette (`calm`, `whisper`, `fearful`, `angry`, `sad`, `happy`, `excited`, `surprised`) and scores vocal energy/intensity.
@@ -41,7 +39,7 @@ A local, offline desktop application built using **Electron**, designed to autom
 
 ## Hardware & System Requirements
 
-To ensure smooth local execution across the 4 local AI microservices (llama.cpp, Laya, CLM, and ComfyUI), evaluate your target system against the following specifications:
+To ensure smooth local execution across the 3 local AI microservices (llama.cpp, Laya, and ComfyUI), evaluate your target system against the following specifications:
 
 | Component | Minimum Specification | Recommended Specification |
 | :--- | :--- | :--- |
@@ -75,24 +73,26 @@ The application coordinates local AI microservices through an asynchronous, modu
 |                                                +---------------------------------------------+  |
 +-------------------------------------------------------|-----------------------------------------+
                                                         |
-         +--------------------------+-------------------+--------------------+--------------------+
-         |                          |                                        |                    |
-         v (Port 8765)              v (Port 8700)                            v (Port 8081)        v (Port 8188)
-+------------------+       +-------------------------+              +------------------+  +-------------------+
-|   LAYA ENGINE    |       |       CLM ENGINE        |              | LLAMA.CPP SERVER |  |      COMFYUI      |
-|   (ModernBERT)   |       |   (CLM-v0.1-8B + Qwen)  |              |(llama-server.exe)|  |(TTS Audio Engine) |
-| - ~18-25ms Quote |       | - ~75-180ms System One  |              | - Pass 1: Cast   |  | - AuK & Qwen3 TTS |
-|   Attribution    |       | - Deeper literary prose |              |   Discovery      |  | - 17 Workflows    |
-| - Pass 3: Acting |       | - High-semantic subtext |              | - Deep Directing |  | - Take Editor     |
-| - Energy Scoring |       | - Cascade escalation    |              | - State Timelines|  | - Voice Cloning   |
-+------------------+       +-------------------------+              +------------------+  +-------------------+
+         +---------------------------------------------+--------------------+
+         |                                             |                    |
+         v (Port 8765)                                 v (Port 8081)        v (Port 8188)
++------------------+                          +------------------+  +-------------------+
+|   LAYA ENGINE    |                          | LLAMA.CPP SERVER |  |      COMFYUI      |
+|   (ModernBERT)   |                          |(llama-server.exe)|  |(TTS Audio Engine) |
+| - ~18-25ms Quote |                          | - Pass 1: Cast   |  | - AuK & Qwen3 TTS |
+|   Attribution    |                          |   Discovery      |  | - 17 Workflows    |
+| - Turn History   |                          | - Deep Directing |  | - Take Editor     |
+| - Heuristics     |                          | - State Timelines|  | - Voice Cloning   |
+| - Pass 3: Acting |                          | - <85% Borderline|  |                   |
+| - Energy Scoring |                          |   Escalation     |  |                   |
++------------------+                          +------------------+  +-------------------+
 ```
 
 ### Modular Backend Services (`services/`)
 
 1. **`services/workspace_service.js`**: Manages workspace directory selection, multi-project file loading and saving (`project_state.json`), take file deletion, and native context menus.
 2. **`services/audio_ffmpeg_service.js`**: Performs silent-padded multi-take timeline stitching via native FFmpeg, parses timeline markers CSV files, probes audio metadata durations, and streams binary buffers to Peaks.js.
-3. **`services/laya_clm_service.js`**: Bridges the sub-25ms ModernBERT Laya Decision Engine and CLM-8B System One, manages empirical calibration logging, and coordinates contrastive escalation.
+3. **`services/laya_clm_service.js`**: Bridges the sub-25ms ModernBERT Laya Decision Engine with conversational turn-history awareness and llama.cpp escalation, and manages empirical calibration logging (QC Gates 2 & 3).
 4. **`services/ai_pipeline_service.js`**: Executes LLM extraction, JSON parsing with repair heuristics, style attribute merging, and unmarked literary prose boundary detection.
 5. **`services/audio_queue_service.js`**: Runs the sequential audio generation worker, AuK Zero-Shot instruction compilation, anchor baking, word-count duration calculations, and ComfyUI queue polling.
 6. **`services/auk_postprod_service.js`**: Executes non-destructive AuK post-production workflows (whisper conversion, pitch shift, speed adjustment, volume editing, emotion morphing, de-accenting, and speech enhancement).
@@ -157,10 +157,8 @@ Attributes prose blocks to narrator or character speakers while preserving exist
     *   *Conversational Alternation*: Evaluates 2-person A/B conversational rhythm bonuses.
 *   **Multi-Model Classifier Quiz with Position-Bias Cancellation**:
     *   Constructs constrained multiple-choice quizzes presenting only active scene cast members (plus `unknown`, never silent `Narrator`).
-    *   Queries classifiers (Laya ModernBERT and CLM-8B) with both forward and reversed option orderings to eliminate option position bias.
-*   **⚡ Laya Fast (~20ms)**: Uses local ModernBERT non-autoregressive decision calls against active cast profiles. Completely avoids LLM latency, token limits, and JSON hallucination errors.
-*   **🎯 CLM-8B System One (~100ms)**: Contrastive decision model for nuanced literary prose and subtle dialogue subtext.
-*   **⚡🎯 Cascade (Laya → CLM)**: Fast ModernBERT handles high-confidence lines; ambiguous quotes (< 85% confidence) escalate to CLM-8B.
+    *   Queries Laya ModernBERT with both forward and reversed option orderings to eliminate option position bias.
+*   **⚡ Laya Fast (~20ms)**: Uses local ModernBERT non-autoregressive decision calls against active cast profiles with turn-history injection. Automatically escalates ambiguous quotes (< 85% confidence) to `llama.cpp`.
 *   **⚡🧠 Hybrid (Laya + llama)**: Runs Laya for maximum speed; if Laya encounters connection issues or is offline, it seamlessly falls back to llama.cpp.
 *   **🧠 llama.cpp**: Uses the local GGUF model via llama-server for full open-ended generative extraction.
 *   **📖 Unmarked Dialogue (Literary Mode)**: 
@@ -308,6 +306,11 @@ To achieve vocal consistency across an entire novel while allowing expressive em
    Supports ComfyUI native AuK models. Assign any reference audio file (or master anchor) to a character and use `AuK-02-Voice-Clone` to generate dialogue matching that reference without requiring reference transcripts. For characters without audio samples, `AuK-01-Instruct-TTS` synthesizes speech directly from descriptive text prompts.
    *   **Natural Instruction Synthesis**: AuK instructions are dynamically compiled from the line's emotional staging and relationship dynamic (e.g., *"Speak with bitter anger and hurt at high intensity. Spoken to Josh (family, hostile, b_over_a)."*).
    *   **Smart Duration Estimation (`gen_seconds`)**: Automatically computes the optimal generation window based on speech word-count rate (~2.5 words/sec + 1.2s buffer) to eliminate trailing silence while preventing cutoff.
+   *   **Optimized 6-Second Anchor Option (Option 1)**: The Voice Matrix calibration dropdown provides a phonetically balanced 6-second master anchor (*"The direct path through the valley was covered in thick, dark moss, while a magnificent bluejay sang a remarkably clear and articulate melody in the calm morning air."*).
+
+> [!TIP]
+> **Why 6-Second Anchors Are Recommended**:
+> A 6-second master anchor generates in ~5 seconds, prevents duration drift, and leaves 24 seconds of audio budget for chapter line generation with AuK-02-Voice-Clone (since reference audio + generated line must fit within 30 seconds total).
 
 6. **🪄 AuK Audio Editing Suite (`AuK-03` through `AuK-17`)**
    Every generated take card features a **"🪄 Edit Take"** action to non-destructively transform audio:
@@ -509,6 +512,57 @@ Authors and producers frequently have existing reference audio clips, audition t
 
 ---
 
+### 10. Multi-Pass AI Dialogue Attribution & Reviewable Diff Verification (2nd Pass Workflow)
+
+Audiobook directors frequently want to run a second attribution pass across a book using a different AI model (e.g. running a fast initial pass with Laya, then a deep second pass with `NVIDIA-Nemotron-3-Nano` or `Qwen 3.5 9B Kimi`), comparing the two models' interpretations without losing work:
+
+*   **Non-Destructive Ground Truth Preservation**:
+    *   **User-Locked Lines (`🔒`)**: Any line you manually edited or locked is strictly protected as absolute ground truth and will never be overwritten.
+    *   **Audio Versions Preserved**: All previously recorded or synthesized audio takes (`audioVersions`, master takes, locked anchors) remain safely attached to the script lines.
+*   **Automatic Diff Generation on Disagreements**:
+    *   *Consensus Lines*: When the new AI agrees with the existing attribution, it confirms the speaker and enriches emotional nuances and acting direction tags.
+    *   *Contested Lines*: When the new AI proposes a different speaker (e.g. previous was `Gurgeh`, but the new pass proposes `Mawhrin-Skel`), it generates a visual **Reviewable Diff Pill** directly on the card:
+        ```text
+        ⚡ Diff: Gurgeh ➔ Mawhrin-Skel (88% confidence)   [✓ Accept]   [✕ Keep Gurgeh]
+        ```
+*   **The Triage Doubt Navigator (`⚠️ Doubt` / `F8`)**:
+    *   The toolbar counter **`⚠️ Doubt`** automatically tracks all lines where the two AI passes disagreed or confidence fell below standard.
+    *   Press **`F8`** (or `Ctrl+Down`) to jump directly from one contested line to the next.
+    *   Press **`Shift+F8`** (or `Ctrl+Up`) to jump backwards through contested lines.
+    *   One-click buttons let you accept or dismiss individual diffs, or batch-apply them across the chapter.
+
+---
+
+### 11. EBU R128 Loudness Normalization & Audio Level Standardization (-19 LUFS)
+
+Neural speech synthesizers (AuK, CosyVoice, F5-TTS) naturally produce audio with fluctuating gains depending on prompt text, character timbre, and diffusion noise seeds (e.g., quiet machine murmurs rendering at -26 LUFS while shouting lines peak near 0 dBFS). To fix uneven volume levels, the application integrates an automated **EBU R128 loudness normalization (`loudnorm`)** pipeline calibrated to **-19 LUFS** (the global Audible / ACX audiobook standard with a `-1.5 dBFS` true peak ceiling):
+
+*   **One-Click Batch Leveling for Existing Takes**:
+    *   In the Screenplay Editor toolbar, click **`🎚️ Level Audio (-19 LUFS)`**.
+    *   Scans all synthesized takes in your project in seconds via native FFmpeg, measures their integrated loudness, and standardizes them to a uniform `-19.0 LUFS` without re-generating any audio.
+*   **Automatic Auto-Leveling on Generation (`services/audio_queue_service.js`)**:
+    *   Every newly synthesized take is automatically normalized to `-19 LUFS` with calibrated micro-pacing silence padding (`apply_audio_pacing_padding`) the moment it leaves ComfyUI.
+*   **Per-Take Leveling in Line Inspector (`renderer/js/editor.js`)**:
+    *   Each take card in the Line Inspector features a dedicated **`🎚️ Level`** button for recalibrating individual audio takes on demand.
+*   **Master Audiobook Loudnorm Mixdown (`services/audio_mastering_service.js`)**:
+    *   When exporting chapters or the full stitched audiobook (`assemble_project_audio_master`), the entire timeline is passed through a unified EBU R128 loudness filter with conversational pause padding and chapter metadata markers.
+
+---
+
+### 12. Automated STT Quality Control & Repetition Detection (Whisper / Whistle)
+
+Generative speech models can occasionally produce acoustic glitches, such as stuttering a word twice (e.g. *"the the"*), trailing into repetitive loops, or restarting the entire sentence mid-take due to attention drift:
+
+*   **Integrated Verification (`scripts/whistle_validator.py`)**:
+    *   Uses OpenAI Whisper / Whistle transcription to cross-check synthesized audio takes against the expected script text.
+    *   **Double-Word & Consecutive Duplication Detection**: Detects consecutive word repetitions (e.g. repeated determiners, pronouns, or verbs).
+    *   **Phrase & Line Restart Detection**: Identifies takes where the voice actor restarted the phrase mid-take (e.g. *"I told him—I told him to leave"*).
+*   **Visual Warning Badges in Script Editor**:
+    *   Screenplay cards with detected vocal repetitions display an immediate alert badge: `⚠️ Double Word Detected: "the the"` or `⚠️ Take Restart Detected`.
+    *   The director can click **Regenerate Take** (`AuK-01` / `AuK-02`) with an alternate diffusion seed in one click.
+
+---
+
 ## External Services & Workflows Setup
 
 ### 1. Cross-Platform Configuration & Path Resolution (`config.json` / `.env`)
@@ -516,7 +570,6 @@ Authors and producers frequently have existing reference audio clips, audition t
 The application includes a unified configuration service (`services/config_service.js`) with **zero-friction dynamic path discovery**. It searches for existing model and service folders relative to your user home directory across Windows, macOS, and Linux:
 
 *   **Laya**: `~/Desktop/Laya`, `~/AI_Models/Laya`, `~/Laya`
-*   **CLM**: `~/Desktop/CLM`, `~/AI_Models/CLM`, `~/CLM`
 *   **ComfyUI**: `~/ComfyUI`, `~/Desktop/ComfyUI`, `C:\cui`
 *   **llama.cpp**: `~/llama.cpp`, `~/Desktop/llamaCPP`, `C:\llamaCPP`
 
@@ -530,9 +583,7 @@ To define custom installation directories or remote AI service IP addresses, cop
   "llama_path": "C:\\your-custom-llamacpp-path",
   "llama_url": "http://127.0.0.1:8081",
   "laya_path": "C:\\your-custom-laya-path",
-  "laya_url": "http://127.0.0.1:8765",
-  "clm_path": "C:\\your-custom-clm-path",
-  "clm_url": "http://127.0.0.1:8700"
+  "laya_url": "http://127.0.0.1:8765"
 }
 ```
 *(Note: `config.json` and `.env` are git-ignored, so your personal directory paths remain private.)*
@@ -542,10 +593,9 @@ To define custom installation directories or remote AI service IP addresses, cop
 ### 2. On-Demand AI Service Architecture
 
 Running `.\start.ps1` (Windows) or `./start.sh` (macOS / Linux) boots the application with an on-demand, resource-conscious lifecycle:
-*   **llama-server (8081)**: Auto-starts if offline. Powers **Stage 1 (Pass 1)** character cast discovery, relationships, and script writing with `qwen3.8-27b-abliterated`. Auto-sleeps after 10s idle to release VRAM.
+*   **llama-server (8081)**: Auto-starts if offline. Powers **Stage 1 (Pass 1)** character cast discovery, relationships, and script writing with `qwen3.5-9b-kimi-k3-distilled`. Auto-sleeps after 10s idle to release VRAM. Also serves as the fallback/escalation engine for borderline (<85%) dialogue lines.
 *   **ComfyUI (8188)**: **Loads on demand at audio generation time**. When you click "Synthesize Classic" or "Synthesize Directorial", the backend automatically spins up your ComfyUI runner, generates the takes, and evicts models (`/free`) when finished. (Pass `-StartComfyUI` to pre-warm on boot).
-*   **Laya Decision Engine (8765)**: **Loads on demand during attribution**. Only spins up if you select `⚡ Laya Fast`, `Cascade`, or `Hybrid` in the Screenplay Editor. (Pass `-StartLaya` to pre-warm on boot).
-*   **CLM System One (8700)**: **Loads on demand during attribution**. Only spins up if you select `🎯 CLM-8B System One` or `Cascade`. (Pass `-StartCLM` to pre-warm on boot).
+*   **Laya Decision Engine (8765)**: **Loads on demand during attribution**. Only spins up if you select `⚡ Laya Fast` or `Hybrid` in the Screenplay Editor. (Pass `-StartLaya` to pre-warm on boot).
 
 If you prefer to manage all services manually:
 ```powershell
@@ -555,7 +605,7 @@ If you prefer to manage all services manually:
 ---
 
 ### 3. Laya Fast Decision Engine Reference & Setup (Port 8765)
-*   **Overview**: A sub-25ms non-autoregressive ModernBERT classifier specialized for closed-set character dialogue attribution, emotional acting delivery, and vocal intensity scoring.
+*   **Overview**: A sub-25ms non-autoregressive ModernBERT classifier specialized for closed-set character dialogue attribution, emotional acting delivery, and vocal intensity scoring with turn-history injection.
 *   **Location**: Configured via `laya_path` in `config.json` or discovered automatically in `~/Desktop/Laya` or `~/AI_Models/Laya`.
 *   **Startup Commands**:
     *   **Windows (PowerShell)**:
@@ -571,7 +621,7 @@ If you prefer to manage all services manually:
 *   **Network Protocol & Endpoints**:
     *   `POST http://127.0.0.1:8765/decide`: Primary inference route accepting `{ state, questions }`.
     *   `GET http://127.0.0.1:8765/health`: Health probe returning loaded model state.
-*   **Hardware Profile**: Negligible RAM/VRAM footprint (< 1 GB, or pure CPU inference). Leaves 100% of GPU resources available for heavy ComfyUI speech synthesis.
+*   **Hardware Profile**: Negligible RAM/VRAM footprint (< 1 GB, or pure CPU/NPU inference). Leaves 100% of GPU resources available for heavy ComfyUI speech synthesis and llama-server.
 *   **QC & Empirical Calibration**:
     *   Logs uncalibrated decisions to [`benchmarks/qc_calibration_log.jsonl`](benchmarks/qc_calibration_log.jsonl).
     *   Run calibration optimization via: `node scripts/fit_calibration.js`.
@@ -579,53 +629,28 @@ If you prefer to manage all services manually:
 
 ---
 
-### 4. CLM (Contrastive Language Model v0.1-8B) Reference & Setup (Port 8700)
-*   **Overview**: A System One contrastive architecture combining a frozen `Qwen/Qwen3-8B` 4096-dimensional embedding backbone with dual 512-dimensional trained MLP projection heads (`state_head` and `action_head`, ~18.8M parameters, ~75.5 MB) evaluated via normalized cosine compatibility.
-*   **Location**: Configured via `clm_path` in `config.json` or discovered automatically in `~/Desktop/CLM` or `~/AI_Models/CLM`.
-*   **Model Source**: [Contrastive-LM/CLM-v0.1-8B](https://huggingface.co/Contrastive-LM/CLM-v0.1-8B)
-*   **Prerequisites**: Requires an OpenAI-compatible `/v1/embeddings` endpoint returning 4096-dim embeddings for `Qwen/Qwen3-8B` on port `8090`.
-*   **Setup & Launch Modes**:
-    *   **Option A: Instant Demo / Mock Mode** (Test UI and pipelines without loading the 8B model):
-        ```bash
-        cd ~/Desktop/CLM
-        python tools/playground_mock.py --port 8700
-        ```
-    *   **Option B: Full Production Serving**:
-        ```bash
-        # 1. Start Qwen3-8B embedding endpoint (port 8090) using vLLM or llama.cpp:
-        vllm serve Qwen/Qwen3-8B --served-model-name qwen3-8b --runner pooling --enforce-eager --max-model-len 2048 --port 8090
-        
-        # 2. Launch the CLM decision server (port 8700):
-        cd ~/Desktop/CLM
-        python server.py --port 8700 --emb-url "http://127.0.0.1:8090/v1/embeddings"
-        ```
-
----
-
-### 5. Decision Engine Comparison & Cascade Strategy
-
-| Metric | ⚡ Laya Fast (Port 8765) | 🎯 CLM-8B System One (Port 8700) | ⚡🎯 Smart Cascade (Laya → CLM) |
-| :--- | :--- | :--- | :--- |
-| **Model** | ModernBERT Classifier | Frozen Qwen3-8B + CLM Projection Heads | ModernBERT + CLM-8B Fallback |
-| **Latency** | **~18–25 ms / line** | **~75–180 ms / line** | **~25 ms avg / line** |
-| **VRAM Impact** | Negligible (< 1 GB) | Moderate (6–16 GB for 8B backbone) | Negligible for 90% of lines |
-| **Best For** | High-speed processing of standard novels | Ambiguous literary prose & deep subtext | Optimal balance of speed and precision |
-
-*   **How Smart Cascade Works**:
-    1. Laya evaluates the dialogue quote in ~20ms.
-    2. If speaker confidence is $\ge 85\%$, the decision is auto-accepted with badge `⚡ 92%`.
-    3. If speaker confidence is $< 85\%$ (ambiguous), the line is automatically escalated to CLM-8B (`POST /v1/systemone`) and badged with `⚡🎯 91%`.
-
----
-
-### 6. llama.cpp / llama-server Configuration
+### 4. llama.cpp / llama-server Configuration
 *   **Endpoint**: `http://127.0.0.1:8081/v1` (with `/v1/chat/completions`)
-*   **Path**: Configured via `llama_path` in `config.json` or discovered automatically in `~/llama.cpp` or `C:\llamaCPP`.
-*   Load an instruction-tuned model capable of structured JSON dialogue extraction (e.g. `qwen3.8-27b-abliterated`). Context size is set to `8192` with `max_tokens` clamped to `4096`.
+*   **Path**: Configured via `llama_path` in `config.json` or discovered automatically in `~/llama.cpp`, `C:\llamaCPP`, or `I:\llamaCPP`.
+*   **Supported Models & Launchers**:
+    *   **NVIDIA Nemotron 3 Nano 4B** (`nemotron_h` architecture):
+        *   Launcher: `I:\llamaCPP\start_webui_nemotron-3-nano-4b_8081.bat`
+        *   Model: `models\NVIDIA-Nemotron-3-Nano-4B-GGUF\NVIDIA-Nemotron-3-Nano-4B-Q4_K_M.gguf`
+        *   Specs: 8,192 context window, ultra-compact VRAM footprint (~2.8 GB), fast JSON dialogue attribution and multi-pass reconciliation.
+    *   **Qwen 3.5 9B Kimi** (`qwen2` architecture):
+        *   Launcher: `I:\llamaCPP\start_qwen_kimi_8081.ps1`
+        *   Specs: 32,768 context window, 67+ tokens/second, deep narrative character arc understanding and relationship extraction.
+    *   **Interactive Server Menu**:
+        *   Run `I:\llamaCPP\start_server_menu_8081.ps1` to switch between models with a single keystroke.
+*   **Model Architecture Compatibility Note**:
+    *   `NVIDIA-Nemotron-Labs-Dory1.0-4B` uses an experimental recurrent looped transformer architecture (`general.architecture = 'dory'`). Standard upstream `llama.cpp` releases do not have `dory` operators compiled in and will fail with `unknown model architecture: 'dory'`. To run Dory, a custom build incorporating NVIDIA's PR #30306 is required.
+    *   In contrast, `NVIDIA-Nemotron-3-Nano-4B` uses the standard `nemotron_h` architecture, which runs natively and out-of-the-box on standard `llama.cpp` builds.
+*   **Auto-Sleep VRAM Optimization**:
+    *   Both launchers are configured with `--sleep-idle-seconds 10`. When dialogue processing finishes, the model automatically offloads VRAM back to the system so ComfyUI has 100% of GPU resources for audio synthesis.
 
 ---
 
-### 7. ComfyUI Configuration & Workflows
+### 5. ComfyUI Configuration & Workflows
 *   The application interfaces with ComfyUI (`http://127.0.0.1:8188`) to save and load voice presets, synthesize WAV audio clips, and execute AuK editing workflows.
 *   By default, the application resolves ComfyUI's installation directory dynamically via `config_service.js`.
 *   **Non-API versions** of workflows (e.g., `AuK-01-Instruct-TTS.json`, `AuK-02-Voice-Clone.json`) can be loaded directly into the ComfyUI web UI to manually test nodes, verify checkpoints, or inspect generation queues visually.
@@ -681,7 +706,7 @@ When the application is running, you can use these shortcuts to debug and inspec
 1.  **Open Workspace**: Boot the app, click **Select Workspace** at the top of the Projects Dashboard, and pick your active workspace folder.
 2.  **Initialize Project**: Enter a book title (e.g. *The Cabin Valley*) in the dashboard form, paste raw text paragraphs into the text box, and click **Create Audiobook Project**.
 3.  **Attribute Script**: In the **Script Editor** view, choose your engine (`⚡ Laya Fast` or `⚡🧠 Hybrid`), and click **Automate Attribution** to attribute paragraphs into interactive screenplay blocks in under a second.
-4.  **Verify Timbre Map**: Switch to the **Voice Matrix** tab to see identified characters, adjust ComfyUI preset drop-downs, or randomize synthesis seeds.
+4.  **Verify Timbre Map & Accents**: Switch to the **Voice Matrix** tab to configure identified characters. Enter regional accents (e.g., *British RP*, *Scottish brogue*, *French*, *German*, *Welsh*, *Australian*, *Southern drawl*) and vocal textures in the **Voice Profile** box to produce radically distinct character voices. See [about_voices.md](about_voices.md#8-defining-character-voices-accents-dialects--acoustic-variety-guide) for the full character voice definition and accent engineering guide.
 5.  **Run Synthesis**: Toggle **Mock Offline Mode** in the top-right header, then click **Synthesize Classic** in the Script Editor pane to watch files write sequentially in real-time.
 6.  **Stitch & Listen**: Switch to the **Assembly Console** tab, click **Stitch Concatenated Master (Pass 5)**, and click **Listen Master** to activate visualizers and play your finished audiobook.
 

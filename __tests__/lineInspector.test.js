@@ -261,4 +261,65 @@ describe("Line Studio Inspector (Column 3)", () => {
     });
     expect(modifiedEnergyHash).not.toBe(baseHash);
   });
+
+  test("clicking any place on a screenplay card (textarea, button, span, or card body) activates that card and updates Line Inspector", () => {
+    global.trigger_single_line_speech_synthesis = jest.fn();
+    const fs = require("fs");
+    const editorCode = fs.readFileSync("renderer/js/editor.js", "utf8");
+    eval(editorCode);
+
+    // Populate screenplay cards
+    populate_screenplay_cards_in_editor_view();
+
+    const card0 = document.getElementById("screenplay_card_node_0");
+    const card1 = document.getElementById("screenplay_card_node_1");
+    expect(card0).toBeDefined();
+    expect(card1).toBeDefined();
+
+    // Start on line 0
+    select_and_inspect_segment(0);
+    expect(card0.classList.contains("active_inspected_card")).toBe(true);
+    expect(card1.classList.contains("active_inspected_card")).toBe(false);
+    expect(document.getElementById("inspector_active_line_badge").textContent).toContain("Line 0");
+
+    // Click 1: Click the textarea inside card 1
+    const textarea1 = card1.querySelector("textarea.screenplay_text_input");
+    expect(textarea1).toBeDefined();
+    textarea1.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+
+    expect(card1.classList.contains("active_inspected_card")).toBe(true);
+    expect(card0.classList.contains("active_inspected_card")).toBe(false);
+    expect(document.getElementById("inspector_active_line_badge").textContent).toContain("Line 1");
+    expect(document.getElementById("line_inspector_content_container").innerHTML).toContain("Inspector Mara");
+
+    // Switch back to line 0
+    select_and_inspect_segment(0);
+    expect(card0.classList.contains("active_inspected_card")).toBe(true);
+
+    // Click 2: Click a button inside card 1 (e.g. regenerate button)
+    const regenBtn = card1.querySelector("button.btn_regenerate");
+    expect(regenBtn).toBeDefined();
+    regenBtn.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+
+    expect(card1.classList.contains("active_inspected_card")).toBe(true);
+    expect(card0.classList.contains("active_inspected_card")).toBe(false);
+    expect(document.getElementById("inspector_active_line_badge").textContent).toContain("Line 1");
+
+    // Switch back to line 0
+    select_and_inspect_segment(0);
+
+    // Click 3: Click directly on card 1 background container
+    card1.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    expect(card1.classList.contains("active_inspected_card")).toBe(true);
+    expect(card0.classList.contains("active_inspected_card")).toBe(false);
+    expect(document.getElementById("inspector_active_line_badge").textContent).toContain("Line 1");
+
+    // Switch back to line 0
+    select_and_inspect_segment(0);
+
+    // Focusin: Focusing an input inside card 1 also activates card 1
+    textarea1.dispatchEvent(new FocusEvent("focusin", { bubbles: true, cancelable: true }));
+    expect(card1.classList.contains("active_inspected_card")).toBe(true);
+    expect(document.getElementById("inspector_active_line_badge").textContent).toContain("Line 1");
+  });
 });

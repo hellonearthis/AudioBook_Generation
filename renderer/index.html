@@ -277,6 +277,9 @@
                   <button id="btn_fountain_export" class="cyber_btn btn_secondary p-6-10 text-11 radius-6" onclick="trigger_export_fountain_script()" title="Export script as open standard Fountain screenplay (.fountain) for editing in Beat or external tools">
                     🖋️ Fountain
                   </button>
+                  <button id="btn_batch_normalize_audio" class="cyber_btn btn_secondary p-6-10 text-11 radius-6 text-gold" onclick="trigger_batch_normalize_all_takes()" title="Level all synthesized audio takes in the project to EBU R128 (-19 LUFS) standard to balance volume across characters and scenes">
+                    🎚️ Level Audio (-19 LUFS)
+                  </button>
                   <button id="btn_fountain_import" class="cyber_btn btn_secondary p-6-10 text-11 radius-6" onclick="trigger_import_fountain_script()" title="Import Fountain screenplay (.fountain) from Beat or human proofreaders">
                     📥 Import
                   </button>
@@ -806,8 +809,14 @@
 
   <!-- LOAD APPLICATION CORE CONTROLLER AND SCRIPTS -->
   <script src="../services/directorial_staging_service.js"></script>
+  <script src="../services/accent_tuning_service.js"></script>
+  <script src="js/modules/editor_undo_history.js"></script>
+  <script src="js/modules/editor_triage_pure.js"></script>
+  <script src="js/modules/editor_cell_splitting.js"></script>
+  <script src="js/modules/editor_card_templates.js"></script>
   <script src="js/app.js"></script>
   <script src="js/editor.js"></script>
+  <script src="js/modules/voice_matrix_pure_helpers.js"></script>
   <script src="js/voiceMatrix.js"></script>
 </body>
 </html>

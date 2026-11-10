@@ -140,6 +140,51 @@ describe('Laya Quality Control (QC) Pipeline (Phases 0-5)', () => {
     expect(result.raw_probability).toBe(0.65);
   });
 
+  test('Gate 3: Clamps candidate characters to at most 32 for Laya NPU static graph', async () => {
+    const pipeline = new LayaQCPipeline({
+      layaEndpoint: 'http://127.0.0.1:8765',
+      logFilePath: TEST_LOG_PATH,
+      mode: 'log_only'
+    });
+
+    const fortyCharacters = [
+      'Narrator', 'Gurgeh', 'Yay', 'Chamlis', 'Olzhesh', 'Nicos', 'Hamin',
+      'Shohob', 'Flere-Imsaho', 'Lin', 'Krowlo', 'Pek', 'Tris', 'Vark',
+      'Zan', 'Morm', 'Kall', 'Brena', 'Tark', 'Eld'
+    ];
+    for (let index = 1; index <= 20; index++) {
+      fortyCharacters.push(`ExtraCharacter_${index}`);
+    }
+
+    let interceptedCriteria = null;
+    pipeline._queryLaya = jest.fn().mockImplementation((state, questions) => {
+      interceptedCriteria = questions.speaker_choice.criteria;
+      return Promise.resolve({
+        answers: {
+          speaker_choice: {
+            type: 'choice',
+            choice: 'Gurgeh',
+            confidence: 0.88
+          }
+        },
+        elapsed_ms: 18,
+        error: null
+      });
+    });
+
+    const result = await pipeline.verifySpeakerAttribution({
+      spokenText: 'I do not wish to play this game.',
+      precedingText: 'Gurgeh turned away in quiet disgust.',
+      candidateCharacters: fortyCharacters,
+      qwenSpeaker: 'Gurgeh'
+    });
+
+    expect(Object.keys(interceptedCriteria).length).toBeLessThanOrEqual(32);
+    expect(interceptedCriteria['Gurgeh']).toBeDefined();
+    expect(interceptedCriteria['Narrator']).toBeDefined();
+    expect(result.is_agreement).toBe(true);
+  });
+
   test('Gate 4: Emotion Verification decomposes into binary noul question', async () => {
     const pipeline = new LayaQCPipeline({
       layaEndpoint: 'http://127.0.0.1:8765',

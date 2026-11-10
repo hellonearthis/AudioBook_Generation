@@ -35,6 +35,14 @@ const {
   format_enum_as_bracket_list
 } = require("../constants/relationship_taxonomy");
 
+const {
+  extract_json_from_llm_response_text
+} = require("./llm_json_extractor");
+const {
+  divide_text_into_sliding_overlapping_windows,
+  generate_rule_based_directorial_fallback
+} = require("./text_windowing_service");
+
 // WHAT: Pre-formatted relationship taxonomy placeholders shared by every prompt that
 //       documents relation_type / relation_tone / status / power_dynamic.
 // WHY: Prevents each prompt-loading call site below from having to know the two
@@ -85,113 +93,13 @@ function apply_relationship_taxonomy_placeholders(prompt_template_text) {
   return substituted_text;
 }
 
-// WHAT: Extracting the first valid JSON object or array from free-form LLM output text.
-// WHY: Modern thinking/reasoning models (e.g. Qwen 3.8) may output valid JSON followed by verification notes
-//      or internal self-reflection commentary. A naive slice(start) includes this trailing text, which breaks JSON.parse.
-//      This function scans for balanced braces/brackets to isolate the exact JSON payload regardless of trailing commentary.
-function extract_json_from_llm_response_text(raw_llm_output_text) {
-  let clean_text = (raw_llm_output_text || "").trim();
-
-  // 1. Attempt extracting from markdown code fences first (```json ... ```)
-  const fence_match = clean_text.match(/```(?:json)?\s*([\s\S]*?)\s*```/);
-  if (fence_match) {
-    try {
-      const sanitized = fence_match[1].trim().replace(/\\([^"\\/bfnrtu])/g, '\\\\$1');
-      return JSON.parse(sanitized);
-    } catch {}
-  }
-
-  // 2. Direct parse attempt if raw text is already pure JSON
-  try {
-    const sanitized = clean_text.replace(/\\([^"\\/bfnrtu])/g, '\\\\$1');
-    return JSON.parse(sanitized);
-  } catch {}
-
-  // WHAT: 3. Scan for balanced JSON blocks ({...} or [...]) within the model's textual response.
-  // WHY: Many LLMs preface or conclude JSON output with conversational remarks or explanations.
-  let text_search_offset_position = 0;
-  let first_valid_parsed_structure = null;
-
-  while (text_search_offset_position < clean_text.length) {
-    let opening_bracket_index = -1;
-    for (let character_scan_index = text_search_offset_position; character_scan_index < clean_text.length; character_scan_index++) {
-      if (clean_text[character_scan_index] === "{" || clean_text[character_scan_index] === "[") {
-        opening_bracket_index = character_scan_index;
-        break;
-      }
-    }
-    if (opening_bracket_index === -1) break;
-
-    const opening_bracket_character = clean_text[opening_bracket_index];
-    const closing_bracket_character = opening_bracket_character === "{" ? "}" : "]";
-    let bracket_nesting_depth_counter = 0;
-    let is_inside_string_literal = false;
-    let is_currently_escaping_character = false;
-    let matching_closing_bracket_index = -1;
-
-    for (let character_evaluation_index = opening_bracket_index; character_evaluation_index < clean_text.length; character_evaluation_index++) {
-      const current_evaluated_character = clean_text[character_evaluation_index];
-      if (is_currently_escaping_character) {
-        is_currently_escaping_character = false;
-        continue;
-      }
-      if (current_evaluated_character === "\\") {
-        is_currently_escaping_character = true;
-        continue;
-      }
-      if (current_evaluated_character === '"') {
-        is_inside_string_literal = !is_inside_string_literal;
-        continue;
-      }
-      if (!is_inside_string_literal) {
-        if (current_evaluated_character === opening_bracket_character) {
-          bracket_nesting_depth_counter++;
-        } else if (current_evaluated_character === closing_bracket_character) {
-          bracket_nesting_depth_counter--;
-          if (bracket_nesting_depth_counter === 0) {
-            matching_closing_bracket_index = character_evaluation_index;
-            break;
-          }
-        }
-      }
-    }
-
-    if (matching_closing_bracket_index !== -1) {
-      const candidate_json = clean_text.substring(opening_bracket_index, matching_closing_bracket_index + 1);
-      const sanitized_json = candidate_json.replace(/\\([^"\\/bfnrtu])/g, '\\\\$1');
-      try {
-        const parsed = JSON.parse(sanitized_json);
-        if (typeof parsed === "object" && parsed !== null) {
-          if (parsed.cast || parsed.script_segments || parsed.spans || parsed.relationships || Array.isArray(parsed)) {
-            return parsed;
-          }
-          if (!first_valid_parsed_structure) {
-            first_valid_parsed_structure = parsed;
-          }
-        }
-      } catch {}
-      text_search_offset_position = matching_closing_bracket_index + 1;
-    } else {
-      const candidate_json_substring = clean_text.substring(opening_bracket_index);
-      const sanitized_candidate_json = candidate_json_substring.replace(/\\([^"\\/bfnrtu])/g, '\\\\$1');
-      try {
-        return JSON.parse(sanitized_candidate_json);
-      } catch {}
-      break;
-    }
-  }
-
-  if (first_valid_parsed_structure) {
-    return first_valid_parsed_structure;
-  }
-
-  try {
-    const error_log_path = path_library.join(app ? app.getPath("userData") : "./", "json_parse_error_log.txt");
-    filesystem_library.writeFileSync(error_log_path, clean_text, "utf-8");
-  } catch {}
-
-  throw new Error("No JSON object or array found in LLM response text.");
-}
+// WHAT: Persistent HTTP Keep-Alive agent for LLM query connection reuse.
+// WHY: Reuses open sockets across streaming or batched inference passes to llama.cpp / LM Studio.
+const llm_http_keep_alive_agent = new http_client_library.Agent({
+  keepAlive: true,
+  keepAliveMsecs: 30000,
+  maxSockets: 5
+});
 
 // WHAT: Dispatches an HTTP POST request with a JSON payload to a specified local or remote endpoint.
 function dispatch_http_post_request(target_endpoint_url_string, request_payload_object, getMainWindow = null) {
@@ -206,6 +114,7 @@ function dispatch_http_post_request(target_endpoint_url_string, request_payload_
         port: parsed_url_object.port,
         path: parsed_url_object.pathname,
         method: "POST",
+        agent: llm_http_keep_alive_agent,
         timeout: 1200000, // 20 minutes max
         headers: {
           "Content-Type": "application/json",
@@ -567,150 +476,6 @@ function compile_global_cast_system_context(voice_mapping_context) {
 
 function escape_regex_characters_for_literal_match(source_string_to_escape) {
   return source_string_to_escape.replace(/[\-\/\\\^\$\*\+\?\.\(\)\|\[\]\{\}]/g, "\\$&");
-}
-
-function divide_text_into_sliding_overlapping_windows(text_content, max_chunk_words = 1500, overlap_words = 150) {
-  const sentence_pattern_regex = /[^.!?]+[.!?]+(?:\s+|$)/g;
-  let sentence_matches_list = text_content.match(sentence_pattern_regex);
-
-  if (!sentence_matches_list || sentence_matches_list.length === 0) {
-    sentence_matches_list = text_content.split(/\n+/).filter(line_item => line_item.trim().length > 0);
-  }
-  if (sentence_matches_list.length === 0) {
-    sentence_matches_list = [text_content];
-  }
-
-  const sentences_metadata_list = [];
-  for (let index_counter = 0; index_counter < sentence_matches_list.length; index_counter++) {
-    const raw_sentence_string = sentence_matches_list[index_counter];
-    const sentence_words_count = raw_sentence_string.trim().split(/\s+/).filter(word => word.length > 0).length;
-    sentences_metadata_list.push({
-      text: raw_sentence_string,
-      word_count: sentence_words_count
-    });
-  }
-
-  let total_words_count = 0;
-  for (let index_counter = 0; index_counter < sentences_metadata_list.length; index_counter++) {
-    total_words_count += sentences_metadata_list[index_counter].word_count;
-  }
-  if (total_words_count <= max_chunk_words) {
-    return [text_content];
-  }
-
-  const chunks_list = [];
-  let start_sentence_index = 0;
-
-  while (start_sentence_index < sentences_metadata_list.length) {
-    let current_chunk_words_sum = 0;
-    let end_sentence_index = start_sentence_index;
-
-    while (end_sentence_index < sentences_metadata_list.length) {
-      const next_sentence_word_count = sentences_metadata_list[end_sentence_index].word_count;
-      if (current_chunk_words_sum + next_sentence_word_count > max_chunk_words && end_sentence_index > start_sentence_index) {
-        break;
-      }
-      current_chunk_words_sum += next_sentence_word_count;
-      end_sentence_index++;
-    }
-
-    const chunk_sentences_slice = sentences_metadata_list.slice(start_sentence_index, end_sentence_index);
-    const chunk_text_content = chunk_sentences_slice.map(item => item.text).join("");
-    chunks_list.push(chunk_text_content);
-
-    if (end_sentence_index >= sentences_metadata_list.length) {
-      break;
-    }
-
-    let overlap_words_sum = 0;
-    let overlap_start_index = end_sentence_index - 1;
-
-    while (overlap_start_index > start_sentence_index && overlap_words_sum < overlap_words) {
-      overlap_words_sum += sentences_metadata_list[overlap_start_index].word_count;
-      overlap_start_index--;
-    }
-
-    const next_start_candidate = overlap_start_index + 1;
-    if (next_start_candidate <= start_sentence_index) {
-      start_sentence_index = start_sentence_index + 1;
-    } else {
-      start_sentence_index = next_start_candidate;
-    }
-  }
-
-  return chunks_list;
-}
-
-function generate_rule_based_directorial_fallback(text_segment_content) {
-  const rule_based_fallback_segments = [];
-  const split_paragraph_lines_list = text_segment_content.split(/\n+/);
-
-  for (let line_index_counter = 0; line_index_counter < split_paragraph_lines_list.length; line_index_counter++) {
-    const paragraph_string_line = split_paragraph_lines_list[line_index_counter].trim();
-    if (!paragraph_string_line) continue;
-
-    const matching_quotes_regex_pattern = /"([^"]+)"/g;
-    let matched_regex_substring = null;
-    let last_scanned_index_pointer = 0;
-
-    while ((matched_regex_substring = matching_quotes_regex_pattern.exec(paragraph_string_line)) !== null) {
-      if (matched_regex_substring.index > last_scanned_index_pointer) {
-        const narrator_pre_quote_text = paragraph_string_line.substring(last_scanned_index_pointer, matched_regex_substring.index).trim();
-        if (narrator_pre_quote_text) {
-          rule_based_fallback_segments.push({
-            type: "narrator",
-            speaker: "Narrator",
-            text: narrator_pre_quote_text,
-            intent: "Ominous or standard storytelling description.",
-            delivery: {
-              pitch: "medium",
-              pacing: "normal",
-              volume: "normal",
-              style_label: "neutral",
-              emotion_vector: { happiness: 0.0, sadness: 0.0, anger: 0.0, fear: 0.0, surprise: 0.0, disgust: 0.0, neutral: 1.0, other: 0.0 }
-            }
-          });
-        }
-      }
-
-      rule_based_fallback_segments.push({
-        type: "dialogue",
-        speaker: "Character",
-        text: matched_regex_substring[1],
-        intent: "Spoken line dialogue requiring expressive delivery.",
-        delivery: {
-          pitch: "medium",
-          pacing: "normal",
-          volume: "normal",
-          style_label: "neutral",
-          emotion_vector: { happiness: 0.0, sadness: 0.0, anger: 0.0, fear: 0.0, surprise: 0.0, disgust: 0.0, neutral: 1.0, other: 0.0 }
-        }
-      });
-
-      last_scanned_index_pointer = matching_quotes_regex_pattern.lastIndex;
-    }
-
-    if (last_scanned_index_pointer < paragraph_string_line.length) {
-      const narrator_post_quote_text = paragraph_string_line.substring(last_scanned_index_pointer).trim();
-      if (narrator_post_quote_text) {
-        rule_based_fallback_segments.push({
-          type: "narrator",
-          speaker: "Narrator",
-          text: narrator_post_quote_text,
-          intent: "Ominous or standard storytelling description.",
-          delivery: {
-            pitch: "medium",
-            pacing: "normal",
-            volume: "normal",
-            style_label: "neutral",
-            emotion_vector: { happiness: 0.0, sadness: 0.0, anger: 0.0, fear: 0.0, surprise: 0.0, disgust: 0.0, neutral: 1.0, other: 0.0 }
-          }
-        });
-      }
-    }
-  }
-
-  return rule_based_fallback_segments;
 }
 
 function register_ai_pipeline_handlers(ipcMain, getMainWindow) {
@@ -1403,6 +1168,8 @@ Merge the styles of Cell 1 and Cell 2 to create a single, unified directorial st
 
 module.exports = {
   extract_json_from_llm_response_text,
+  divide_text_into_sliding_overlapping_windows,
+  generate_rule_based_directorial_fallback,
   dispatch_http_post_request,
   retrieve_currently_loaded_model_tag,
   save_raw_llm_debug_log,

@@ -124,6 +124,42 @@ def compute_word_error_rate(reference_words_list, hypothesis_words_list):
     return min(1.0, edit_distance / ref_len)
 
 
+def detect_word_repetitions_and_restarts(transcribed_words_list):
+    """
+    WHAT: Detects consecutive duplicate words (e.g. 'the the') and repeated n-grams / phrase restarts.
+    WHY: Catches TTS model loops and stuttering where the speaker repeats words or restarts clauses.
+    """
+    detected_repetitions = []
+    
+    # Check 1: Consecutive duplicate words (stutter / word doubling)
+    for i in range(len(transcribed_words_list) - 1):
+        current_w = transcribed_words_list[i].lower()
+        next_w = transcribed_words_list[i + 1].lower()
+        if current_w == next_w and len(current_w) > 1:
+            detected_repetitions.append({
+                "type": "word_doubling",
+                "phrase": current_w,
+                "position": i,
+                "detail": f"Word '{current_w}' repeated consecutively ('{current_w} {next_w}')"
+            })
+            
+    # Check 2: Repeated 2-word, 3-word, or 4-word n-grams (clause restarts / loops)
+    for n in (2, 3, 4):
+        for i in range(len(transcribed_words_list) - (2 * n) + 1):
+            ngram1 = transcribed_words_list[i : i + n]
+            ngram2 = transcribed_words_list[i + n : i + (2 * n)]
+            if [w.lower() for w in ngram1] == [w.lower() for w in ngram2]:
+                phrase = " ".join(ngram1)
+                detected_repetitions.append({
+                    "type": "phrase_restart",
+                    "phrase": phrase,
+                    "position": i,
+                    "detail": f"Phrase '{phrase}' repeated consecutively (possible line restart)"
+                })
+                
+    return detected_repetitions
+
+
 def validate_audio_with_whistle(audio_file_path, expected_dialogue_text, options=None):
     """
     WHAT: Transcribes the audio file via Whistle and scores alignment with expected text.
@@ -200,10 +236,17 @@ def validate_audio_with_whistle(audio_file_path, expected_dialogue_text, options
         expected_words, transcribed_words
     )
 
+    # Word repetition and line restart analysis
+    detected_repetitions = detect_word_repetitions_and_restarts(transcribed_words)
+
     # Verdict determination
     # Strict threshold: >= 90% required for 'passed'
     if match_percentage >= strict_threshold_percent:
-        validation_status = "passed"
+        # If repetitions / stutter / restart are detected, downgrade to 'warning'
+        if len(detected_repetitions) > 0:
+            validation_status = "warning"
+        else:
+            validation_status = "passed"
     elif match_percentage >= (strict_threshold_percent - 10.0):
         validation_status = "warning"
     else:
@@ -220,6 +263,8 @@ def validate_audio_with_whistle(audio_file_path, expected_dialogue_text, options
         "detected_language": detected_language,
         "missing_words": missing_words,
         "hallucinated_words": hallucinated_words,
+        "repetitions": detected_repetitions,
+        "has_repetitions": len(detected_repetitions) > 0,
         "diff_tokens": diff_tokens,
         "word_count_expected": len(expected_words),
         "word_count_transcribed": len(transcribed_words),

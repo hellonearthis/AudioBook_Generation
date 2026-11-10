@@ -359,6 +359,103 @@ async function assemble_project_audio_master(assembly_request_payload) {
 }
 
 /**
+ * WHAT: Normalizes an individual audio file to target integrated LUFS using EBU R128 loudnorm.
+ * WHY: Standardizes volume variations across individual takes or character lines without re-synthesis.
+ * 
+ * @param {string} input_file_path - Path to source audio file.
+ * @param {string|null} output_file_path - Optional destination path; if null, overwrites input in-place.
+ * @param {number} target_lufs - Target integrated loudness in LUFS (-19 default for Audible/ACX standard).
+ * @returns {Promise<{ success: boolean, filePath: string, targetLufs: number }>}
+ */
+async function normalize_single_audio_file(input_file_path, output_file_path = null, target_lufs = -19) {
+  if (!filesystem_library.existsSync(input_file_path)) {
+    throw new Error(`Source audio file does not exist: ${input_file_path}`);
+  }
+
+  const destination_path = output_file_path || input_file_path;
+  const temporary_normalized_path = `${destination_path}.norm_${Date.now()}_${Math.floor(Math.random() * 10000)}.tmp`;
+
+  return new Promise((resolve, reject) => {
+    ffmpeg(input_file_path)
+      .audioFilters([`loudnorm=I=${target_lufs}:TP=-1.5:LRA=11`])
+      .output(temporary_normalized_path)
+      .on("end", () => {
+        try {
+          if (filesystem_library.existsSync(destination_path)) {
+            filesystem_library.unlinkSync(destination_path);
+          }
+          filesystem_library.renameSync(temporary_normalized_path, destination_path);
+          resolve({ success: true, filePath: destination_path, targetLufs: target_lufs });
+        } catch (file_system_error) {
+          reject(file_system_error);
+        }
+      })
+      .on("error", (normalization_error) => {
+        if (filesystem_library.existsSync(temporary_normalized_path)) {
+          try { filesystem_library.unlinkSync(temporary_normalized_path); } catch (_) {}
+        }
+        reject(normalization_error);
+      })
+      .run();
+  });
+}
+
+/**
+ * WHAT: Batch normalizes all audio take files within a project workspace to target LUFS.
+ * WHY: Fixes uneven audio volume across an entire project in seconds without re-generating takes.
+ * 
+ * @param {string} workspace_directory_path 
+ * @param {string} project_name 
+ * @param {number} target_lufs 
+ * @returns {Promise<{ success: boolean, normalizedCount: number, failedCount: number, targetLufs: number }>}
+ */
+async function normalize_all_project_takes(workspace_directory_path, project_name, target_lufs = -19) {
+  const takes_root_directory_path = path_library.join(workspace_directory_path, project_name, "audio", "takes");
+  if (!filesystem_library.existsSync(takes_root_directory_path)) {
+    return { success: true, normalizedCount: 0, failedCount: 0, targetLufs: target_lufs, message: "No takes directory found." };
+  }
+
+  const line_folders = filesystem_library.readdirSync(takes_root_directory_path);
+  let total_normalized_count = 0;
+  let total_failed_count = 0;
+
+  for (const line_folder_name of line_folders) {
+    const line_folder_full_path = path_library.join(takes_root_directory_path, line_folder_name);
+    try {
+      const stats = filesystem_library.statSync(line_folder_full_path);
+      if (!stats.isDirectory()) continue;
+
+      const take_files = filesystem_library.readdirSync(line_folder_full_path);
+      for (const take_filename of take_files) {
+        if (
+          (take_filename.endsWith(".wav") || take_filename.endsWith(".flac") || take_filename.endsWith(".mp3")) &&
+          !take_filename.includes(".tmp") &&
+          !take_filename.includes(".norm_")
+        ) {
+          const full_take_path = path_library.join(line_folder_full_path, take_filename);
+          try {
+            await normalize_single_audio_file(full_take_path, full_take_path, target_lufs);
+            total_normalized_count++;
+          } catch (take_normalization_error) {
+            console.warn(`[Batch Normalize] Failed to normalize ${take_filename}:`, take_normalization_error.message);
+            total_failed_count++;
+          }
+        }
+      }
+    } catch (_) {
+      // Ignore read errors on individual subfolders
+    }
+  }
+
+  return {
+    success: true,
+    normalizedCount: total_normalized_count,
+    failedCount: total_failed_count,
+    targetLufs: target_lufs
+  };
+}
+
+/**
  * WHAT: Registers IPC handlers for the audio mastering service.
  * WHY: Bridges Electron IPC calls from the studio frontend to the mastering engine.
  * 
@@ -372,6 +469,26 @@ function register_audio_mastering_handlers(ipcMain) {
     } catch (assembly_error) {
       console.error("Audio mastering failed:", assembly_error);
       return { success: false, error: assembly_error.message };
+    }
+  });
+
+  ipcMain.handle("mastering:normalize-single-take", async (ipc_event_context, request_arguments) => {
+    try {
+      const { file_path, target_lufs } = request_arguments;
+      return await normalize_single_audio_file(file_path, null, target_lufs || -19);
+    } catch (norm_error) {
+      console.error("Single take normalization failed:", norm_error);
+      return { success: false, error: norm_error.message };
+    }
+  });
+
+  ipcMain.handle("mastering:normalize-all-takes", async (ipc_event_context, request_arguments) => {
+    try {
+      const { workspace_directory_path, project_name, target_lufs } = request_arguments;
+      return await normalize_all_project_takes(workspace_directory_path, project_name, target_lufs || -19);
+    } catch (batch_norm_error) {
+      console.error("Batch take normalization failed:", batch_norm_error);
+      return { success: false, error: batch_norm_error.message };
     }
   });
 
@@ -424,6 +541,8 @@ module.exports = {
   build_ffmpeg_filter_chain,
   resolve_segment_audio_take_file_path,
   assemble_project_audio_master,
+  normalize_single_audio_file,
+  normalize_all_project_takes,
   register_audio_mastering_handlers
 };
 

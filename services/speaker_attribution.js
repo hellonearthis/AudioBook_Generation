@@ -5,7 +5,7 @@
 // =========================================================================
 // WHAT: Second pass attribution engine that resolves WHO spoke each dialogue span.
 //       1. Cheap deterministic rules (monologue continuation, dialogue tags).
-//       2. Multi-model classifier quiz (Laya & CLM pick from scene cast with
+//       2. Multi-model classifier quiz (Laya picks from scene cast with
 //          forward & reversed option order to eliminate position bias).
 //       3. Soft heuristics (vocative penalty, 2-person A/B alternation bonus).
 //       4. Confidence scoring, candidate distributions, and optional LLM escalation.
@@ -30,6 +30,7 @@ const DEFAULT_ATTRIBUTION_CONFIGURATION_OPTIONS = {
   minimum_score_cutoff_before_unknown: 0.35,     // If top candidate is below this, assign unknown
   vocative_listener_penalty_scalar: 0.15,        // "Josh, listen" -> Josh is the listener, penalized as speaker
   alternation_turn_taking_bonus_scalar: 0.10,    // A/B/A/B conversational rhythm bonus
+  same_speaker_new_paragraph_penalty_scalar: 0.08, // Separate-paragraph same-speaker repeat penalty in multi-cast scenes
   character_speech_tag_window_character_count: 80 // Search radius around quotation marks for "said Maren"
 };
 
@@ -289,27 +290,41 @@ function identify_vocative_listener_character_ids(dialogue_line_text_string, sce
   return detected_vocative_character_ids_set;
 }
 
-// WHAT: Evaluating two-person conversational turn-taking alternation (A -> B -> A -> B).
-// WHY: Rapid exchanges across paragraph breaks reliably flip back and forth between two active participants.
+// WHAT: Evaluating two-person conversational turn-taking alternation (A -> B -> A -> B) and turn switching.
+// WHY: In multi-character scenes, a new paragraph with dialogue strongly favors alternating turns over monologuing across paragraphs.
 function calculate_conversational_alternation_hint(conversational_state_tracker, scene_cast_members_list, is_new_paragraph_flag) {
-  if (!is_new_paragraph_flag || conversational_state_tracker.recent_speaker_history_list.length < 2) {
+  if (!is_new_paragraph_flag || conversational_state_tracker.recent_speaker_history_list.length < 1) {
     return null;
   }
   const speaker_history = conversational_state_tracker.recent_speaker_history_list;
-  const previous_speaker_turn_a = speaker_history[speaker_history.length - 2];
-  const previous_speaker_turn_b = speaker_history[speaker_history.length - 1];
 
-  if (
-    previous_speaker_turn_a === previous_speaker_turn_b ||
-    previous_speaker_turn_a === UNKNOWN_SPEAKER_IDENTIFIER ||
-    previous_speaker_turn_b === UNKNOWN_SPEAKER_IDENTIFIER
-  ) {
-    return null;
+  // 1. Two-step alternation: A -> B -> A
+  if (speaker_history.length >= 2) {
+    const previous_speaker_turn_a = speaker_history[speaker_history.length - 2];
+    const previous_speaker_turn_b = speaker_history[speaker_history.length - 1];
+
+    if (
+      previous_speaker_turn_a !== previous_speaker_turn_b &&
+      previous_speaker_turn_a !== UNKNOWN_SPEAKER_IDENTIFIER &&
+      previous_speaker_turn_b !== UNKNOWN_SPEAKER_IDENTIFIER
+    ) {
+      const is_speaker_a_present = scene_cast_members_list.some((character_item) => character_item.id === previous_speaker_turn_a);
+      if (is_speaker_a_present) return previous_speaker_turn_a;
+    }
   }
 
-  // If previous turn A is still present in this scene, predict A will speak again
-  const is_speaker_a_present = scene_cast_members_list.some((character_item) => character_item.id === previous_speaker_turn_a);
-  return is_speaker_a_present ? previous_speaker_turn_a : null;
+  // 2. Direct two-character turn flip: when exactly two characters are present and one just spoke, the other is favored
+  if (scene_cast_members_list.length === 2 && speaker_history.length >= 1) {
+    const last_speaker = speaker_history[speaker_history.length - 1];
+    if (last_speaker !== UNKNOWN_SPEAKER_IDENTIFIER) {
+      const other_character = scene_cast_members_list.find((char_item) => char_item.id !== last_speaker);
+      if (other_character) {
+        return other_character.id;
+      }
+    }
+  }
+
+  return null;
 }
 
 // -------------------------------------------------------------------------
@@ -317,12 +332,14 @@ function calculate_conversational_alternation_hint(conversational_state_tracker,
 // -------------------------------------------------------------------------
 
 // WHAT: Constructing a structured question block for classifiers and LLM decision engines.
-// WHY: Provides surrounding narrative context with target line delimiters, constraining choices to scene cast + unknown.
+// WHY: Provides surrounding narrative context with target line delimiters, explicit turn history,
+//      and constrains choices to scene cast + unknown.
 function construct_speaker_attribution_question_payload({
   paragraphs_list,
   dialogue_span_object,
   scene_boundary_object,
   scene_cast_members_list,
+  conversational_state_tracker,
   options_configuration
 }) {
   const start_paragraph_context_index = Math.max(
@@ -343,9 +360,20 @@ function construct_speaker_attribution_question_payload({
     }
   }
 
+  const recent_speaker_history = (conversational_state_tracker && Array.isArray(conversational_state_tracker.recent_speaker_history_list))
+    ? conversational_state_tracker.recent_speaker_history_list
+    : [];
+  const previous_speaker_1 = recent_speaker_history.length >= 1 ? recent_speaker_history[recent_speaker_history.length - 1] : null;
+  const previous_speaker_2 = recent_speaker_history.length >= 2 ? recent_speaker_history[recent_speaker_history.length - 2] : null;
+
   return {
     context: context_lines_list.join("\n\n"),
     question: `Which character speaks the line marked [[LINE ${dialogue_span_object.id}]]?`,
+    turn_history: {
+      last_speaker: previous_speaker_1,
+      previous_speaker_1,
+      previous_speaker_2
+    },
     options: [
       ...scene_cast_members_list.map((single_character_profile) => ({
         id: single_character_profile.id,
@@ -357,7 +385,7 @@ function construct_speaker_attribution_question_payload({
 }
 
 // WHAT: Normalizing raw classifier scores to a proper probability distribution summing to 1.0.
-// WHY: Standardizes score outputs across different classification architectures (e.g. ModernBERT logits vs CLM softmax).
+// WHY: Standardizes score outputs across different classification architectures (e.g. ModernBERT logits).
 function normalize_candidate_score_distribution(raw_candidate_scores_map, candidate_options_list) {
   const normalized_distribution_map = {};
   let total_score_sum = 0;
@@ -402,7 +430,8 @@ async function query_adapter_with_position_bias_mitigation(classification_adapte
     const adapter_response_payload = await classification_adapter_instance.choose({
       context: question_payload_object.context,
       question: question_payload_object.question,
-      options: ordered_candidate_options
+      options: ordered_candidate_options,
+      turn_history: question_payload_object.turn_history || null
     });
     normalized_run_results_list.push(
       normalize_candidate_score_distribution(adapter_response_payload && adapter_response_payload.scores, question_payload_object.options)
@@ -439,6 +468,7 @@ function compute_cache_hash_key(question_payload_object, active_adapters_list) {
       JSON.stringify([
         question_payload_object.context,
         question_payload_object.question,
+        question_payload_object.turn_history || null,
         question_payload_object.options.map((option_item) => option_item.id),
         active_adapters_list.map((adapter_item) => adapter_item.name)
       ])
@@ -532,6 +562,7 @@ async function resolve_attribution_for_single_dialogue_span({
     dialogue_span_object,
     scene_boundary_object,
     scene_cast_members_list,
+    conversational_state_tracker,
     options_configuration
   });
 
@@ -594,6 +625,24 @@ async function resolve_attribution_for_single_dialogue_span({
   );
   if (alternation_hint_candidate_id && merged_score_distribution_map[alternation_hint_candidate_id] !== undefined) {
     merged_score_distribution_map[alternation_hint_candidate_id] += options_configuration.alternation_turn_taking_bonus_scalar;
+  }
+
+  // Separate-paragraph repeat-speaker penalty: new paragraph in multi-cast banter implies speaker switch
+  const last_turn_speaker_id = question_payload.turn_history && question_payload.turn_history.last_speaker;
+  if (
+    is_new_paragraph_flag &&
+    scene_cast_members_list.length >= 2 &&
+    last_turn_speaker_id &&
+    last_turn_speaker_id !== UNKNOWN_SPEAKER_IDENTIFIER &&
+    merged_score_distribution_map[last_turn_speaker_id] !== undefined
+  ) {
+    const repeat_penalty = typeof options_configuration.same_speaker_new_paragraph_penalty_scalar === "number"
+      ? options_configuration.same_speaker_new_paragraph_penalty_scalar
+      : 0.08;
+    merged_score_distribution_map[last_turn_speaker_id] = Math.max(
+      0,
+      merged_score_distribution_map[last_turn_speaker_id] - repeat_penalty
+    );
   }
 
   const final_normalized_scores_map = normalize_candidate_score_distribution(

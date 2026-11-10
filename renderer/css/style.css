@@ -791,8 +791,8 @@ details.directorial_vector_sliders_panel summary:hover {
 }
 
 .raw_book_text_area::selection {
-  background-color: var(--accent-cyber-purple);
-  color: var(--text-pure-white);
+  background-color: #9d4edd !important;
+  color: #ffffff !important;
 }
 
 /* RIGHT PANE - Interactive Screenplay Items */

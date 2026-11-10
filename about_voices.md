@@ -579,3 +579,95 @@ LEVEL 2: DYNAMIC LINE DELIVERY (Rendered Per Line)
   3. **Relationship Context**: Incorporates the active relationship state at that chapter/segment position (e.g., *"Spoken to Josh (family, hostile, equal power dynamic)"*).
   4. **Pacing / Energy**: e.g., *"fast agitated pace"* or *"slow measured tempo"*.
 - **Smart Duration Estimation (`gen_seconds`)**: Pre-computes the target rendering duration based on word count (~2.5 words/second + 1.2s buffer) to prevent clipped dialogue or trailing dead air.
+
+---
+
+## 8. Defining Character Voices: Accents, Dialects & Acoustic Variety Guide
+
+### The Acoustic Variety Challenge: Why Default Voices Sound Alike
+Qwen3-TTS is an autoregressive neural speech model trained on tens of thousands of hours of audio. When given generic or mild prompts like *"A clear, natural speaking voice"*, the model gravitates toward its **neutral broadcast training baseline** (standard mid-Atlantic male or female). If multiple characters share similar descriptions, their synthesized outputs will sound remarkably similar.
+
+To create an audiobook cast where every character has an unmistakable acoustic footprint, use **explicit regional accents, formant resonance descriptors, and distinct vocal cord textures**.
+
+---
+
+### Does Qwen3-TTS Recognize Accents & Dialects?
+**Yes.** Qwen3-TTS was trained on extensive multilingual and accented English speech data. It natively understands and alters vowel length, rhoticity, consonant articulation, and musical cadence when instructed with regional accent descriptors.
+
+#### International Accent & Dialect Recognition Table
+
+| Accent / Dialect | Phonetic Changes Applied by Qwen3-TTS | Recommended Voice Profile Phrasing |
+| :--- | :--- | :--- |
+| **British (Received Pronunciation - RP)** | Non-rhotic, elongated broad vowels, crisp plosives ("t", "k"), aristocratic formal cadence. | `A refined, upper-class speaker with a crisp British Received Pronunciation (RP) accent and articulate, formal diction.` |
+| **Scottish** | Tapped/rolled "r", clipped vowel glides, slightly guttural velar texture. | `A rugged voice speaking English with a distinct Scottish brogue, slightly rolled r's, and a dry, raspy texture.` |
+| **Welsh** | Singsong musical cadence, rising-and-falling pitch lilt, warm open vowels. | `A warm, melodic voice with a gentle Welsh lilt, musical cadence, and soft enunciation.` |
+| **French Accent** | Softened dental consonants ("th" becomes /z/ or /s/), nasalized vowel coloring, syllable-timed rhythm. | `Speaking English with a noticeable French accent, soft consonants, subtle nasal vowels, and an elegant cadence.` |
+| **German Accent** | Sharp attack on plosives ("p", "t"), firmer "w" (/v/ shift), deliberate, precise rhythmic timing. | `A firm, authoritative voice speaking English with a pronounced German accent and deliberate, sharp consonants.` |
+| **Australian** | Broad diphthongs, distinctive vowel shifts (e.g. /eɪ/ to /aɪ/), casual rising inflection. | `A relaxed, conversational voice speaking English with a distinct Australian accent and broad vowels.` |
+| **New Zealand (Kiwi)** | Clipped central vowels, subtle upward inflection at clause boundaries. | `Speaking English with a natural New Zealand accent, clipped short vowels, and an easygoing tone.` |
+| **Irish** | Melodic lilt, softened plosives, rounded vowels, rhythmic flow. | `A lyrical, expressive voice speaking English with a warm Irish lilt and gentle cadence.` |
+| **South American / Hispanic** | Pure Spanish/Portuguese vowel values without reduction, syllable-timed meter, crisp light trill. | `Speaking English with a warm South American accent, pure vowels, and a rhythmic, musical flow.` |
+| **American (Southern Drawl)** | Elongated diphthongs, relaxed pitch glide, prolonged vowels, deep resonance. | `A slow, deep voice with a thick Southern American drawl, warm chest resonance, and relaxed pacing.` |
+| **American (New York / Brooklyn)** | Fronted vowels, raised /ɔ/ (e.g., "coffee"), punchy staccato consonants. | `A gritty urban voice speaking with a distinct New York accent and punchy, assertive cadence.` |
+| **Scandinavian (Nordic)** | Crisp high frequencies, lilting pitch contours, breathy clarity. | `Speaking English with a subtle Nordic Scandinavian accent, bright pitch, and pristine enunciation.` |
+
+---
+
+### The Three-Part Formula for Unique Character Profiles
+When defining a character in the **Voice Matrix (Characters)** tab, combine these three layers in the **Voice Profile** box:
+
+$$\text{Voice Profile} = \text{[Acoustic Resonance / Texture]} + \text{[Regional Accent / Dialect]} + \text{[Pacing & Register]}$$
+
+#### Layer 1: Vocal Texture & Resonance (The Cords)
+*   **Deep & Authoritative:** `deep baritone with heavy chest resonance, low-frequency rumble, dry acoustic`
+*   **Weathered & Gritty:** `gravelly raspy texture, smoked timbre, slight vocal fry`
+*   **Airy & Intimate:** `soft, breathy, close microphone proximity, gentle enunciation`
+*   **Bright & Piercing:** `flute-like clarity, high head-voice resonance, sharp articulate consonants`
+
+#### Layer 2: Regional Accent (The Dialect)
+*   Specify both the region and degree: e.g., *"speaking English with a faint Scottish lilt"* vs *"thick, pronounced German accent"*.
+
+#### Layer 3: Pacing & Register (The Delivery)
+*   `rapid-fire staccato bursts`, `slow languid drawl with lingering pauses`, `deliberate rhythmic cadence`.
+
+---
+
+### Production-Ready Character Blueprint Archetypes
+
+#### 1. The Grumpy Scottish Starship Engineer
+> **Voice Profile:** `A deep, gravelly male voice speaking English with a thick Scottish brogue and slightly rolled r's. Rough, weathered vocal texture with a dry chest resonance and blunt, clipped phrasing.`
+
+#### 2. The Elegant French Diplomat / Envoys
+> **Voice Profile:** `A smooth, velvety female alto speaking English with a noticeable French accent, soft consonants, and an articulate, deliberate cadence. Intimate studio acoustic with gentle breathiness.`
+
+#### 3. The Rigid German Scientist
+> **Voice Profile:** `A sharp, mid-register male voice speaking English with a pronounced German accent, precise enunciation, and hard consonant attacks. Fastidious, measured pacing with zero vibrato.`
+
+#### 4. The Melodic Welsh Chronicler
+> **Voice Profile:** `A lyrical, gentle storyteller voice with a musical Welsh lilt and rich rising-and-falling vocal inflection. Warm acoustic resonance, conversational pace, and inviting tone.`
+
+#### 5. The Weary Southern Lawman
+> **Voice Profile:** `A slow, rumbling bass voice with a heavy Southern American drawl, elongated vowels, and a smoky rasp. Deep chest resonance, prolonged pauses between sentences, and steady gravity.`
+
+---
+
+### How to Apply in the Application UI: The Fine-Tuned Accent System
+
+The application includes a built-in **Accent Tuning Engine** directly on each character card in the **Characters & Cast** tab:
+
+1. **Select Accent / Dialect**: Choose from 15+ curated dialect models including *French, British RP, Scottish, Welsh, Irish, German, Australian, New Zealand, Spanish, Italian, Russian, Japanese, Southern Drawl, and New York*.
+2. **Set Accent Strength**:
+   * **Subtle (25%)**: Mild regional inflection and gentle vowel coloring while maintaining a standard broadcast foundation.
+   * **Moderate (50%)**: Clear, unmistakable regional accent with distinctive consonant and vowel transitions.
+   * **Pronounced (75%)**: High-prominence native-speaker phonetics, syllable-timed cadence, and prominent dialect markers.
+   * **Heavy / Native (100%)**: Deep native phonetic substrate, heavy consonant attacks, and unmistakable native speaker cadences.
+3. **⚡ Auto-Tune Button**: Click **⚡ Auto-Tune** to immediately recalibrate your existing **Voice Profile** description. The engine:
+   * Retains your character's personality, register, and vocal cord texture.
+   * Injects tested, articulatory phonetic descriptors (e.g. *"softened dental consonants and syllable-timed French phonetics"*).
+   * Automatically sanitizes conflicting tokens (e.g., replaces *"royal cadence"* with *"regal cadence"* so the British RP prior does not overpower French or Spanish).
+4. **Instant Multi-Workflow Conditioning**:
+   * **Qwen3 VoiceDesign**: Assembles the demographic and dialect lead at token index 0, maximizing neural model attention weight.
+   * **Qwen3 Preset / AuK Instruct-TTS**: Transmits the calibrated accent profile into the vocal quality block so presets and zero-shot generators respect the accent.
+5. **Audition and Lock**:
+   * Click **Test Phrase** to synthesize a sample take with the tuned accent.
+   * Click **⭐ Lock in character** to bake and bind the master audio anchor for chapter synthesis.

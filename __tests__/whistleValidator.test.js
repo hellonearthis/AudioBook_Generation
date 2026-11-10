@@ -234,4 +234,47 @@ describe("Whistle Validator UI in Line Inspector", () => {
     // Clean up modal
     modal.remove();
   });
+
+  test("opening details modal alerts when word repetition or line restarts are detected", () => {
+    select_and_inspect_segment(0);
+
+    // Mock a take with word repetition and phrase restart
+    const segment = window.active_loaded_project_state_object.scriptSegments[0];
+    segment.audioVersions.push({
+      take: 3,
+      duration: 3.5,
+      energy: 1.0,
+      isActive: false,
+      filePath: "/mock/audio/take_3.wav",
+      validation: {
+        status: "warning",
+        match_percentage: 88.0,
+        word_error_rate: 0.15,
+        expected_text: "Explain the cupola, Brother,",
+        transcribed_text: "Explain the Explain the cupola, Brother,",
+        missing_words: [],
+        hallucinated_words: ["explain", "the"],
+        has_repetitions: true,
+        repetitions: [
+          {
+            type: "phrase_restart",
+            phrase: "explain the",
+            position: 0,
+            detail: "Phrase 'explain the' repeated consecutively (possible line restart)"
+          }
+        ],
+        diff_tokens: [],
+        telemetry: { ttft_ms: 12.0, decode_tps: 1200.0 }
+      }
+    });
+
+    open_whistle_validation_details_modal(0, 3);
+
+    const modal = document.getElementById("whistle_validation_details_modal");
+    expect(modal).toBeDefined();
+    expect(modal.innerHTML).toContain("Word Repetition / Line Restart Detected");
+    expect(modal.innerHTML).toContain("Phrase 'explain the' repeated consecutively");
+
+    modal.remove();
+  });
 });

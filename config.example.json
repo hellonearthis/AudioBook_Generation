@@ -5,6 +5,5 @@
   "llama_url": "http://127.0.0.1:8081",
   "laya_path": "",
   "laya_url": "http://127.0.0.1:8765",
-  "clm_path": "",
-  "clm_url": "http://127.0.0.1:8700"
+  "laya_onnx_path": ""
 }

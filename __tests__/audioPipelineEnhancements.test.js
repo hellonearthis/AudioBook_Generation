@@ -20,7 +20,9 @@ const {
   DEFAULT_PAUSE_CONFIGURATIONS,
   compute_inter_segment_pause_duration,
   generate_ffmetadata_file_content,
-  build_ffmpeg_filter_chain
+  build_ffmpeg_filter_chain,
+  normalize_single_audio_file,
+  normalize_all_project_takes
 } = require("../services/audio_mastering_service");
 
 describe("Feature A: Content-Hash Audio Caching", () => {
@@ -193,6 +195,40 @@ describe("Feature B: Pronunciation Lexicon & Phonetic Overrides", () => {
     expect(final_conditioned).toBe("Look up through the KOO-poh-lah into the dark KAZ-um.");
     expect(final_conditioned).not.toContain("KYOO-puh-luh");
   });
+
+  test("load_project_lexicon_from_disk automatically includes global pronunciationDictionary from project_state.json", () => {
+    const fs = require("fs");
+    const path = require("path");
+    const os = require("os");
+    const { load_project_lexicon_from_disk } = require("../services/pronunciation_lexicon_service");
+
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "lex-test-"));
+    try {
+      // Write a project_state.json with pronunciationDictionary (as saved by line inspector)
+      const projectState = {
+        projectName: "TestBook",
+        pronunciationDictionary: {
+          "titanium": "ty-TAY-nee-um",
+          "cupola": "KOO-puh-luh"
+        }
+      };
+      fs.writeFileSync(path.join(tempDir, "project_state.json"), JSON.stringify(projectState, null, 2), "utf8");
+
+      const loaded = load_project_lexicon_from_disk(tempDir);
+      expect(loaded).toBeDefined();
+      expect(loaded.length).toBe(2);
+
+      const titaniumEntry = loaded.find(e => e.target_word.toLowerCase() === "titanium");
+      expect(titaniumEntry).toBeDefined();
+      expect(titaniumEntry.replacement).toBe("ty-TAY-nee-um");
+
+      const cupolaEntry = loaded.find(e => e.target_word.toLowerCase() === "cupola");
+      expect(cupolaEntry).toBeDefined();
+      expect(cupolaEntry.replacement).toBe("KOO-puh-luh");
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("Feature C: Audio Mastering & Assembly (No Room Tone)", () => {
@@ -259,6 +295,19 @@ describe("Feature C: Audio Mastering & Assembly (No Room Tone)", () => {
     // Strictly assert NO room noise / anoisesrc is generated
     expect(filter_chain_string).not.toContain("anoisesrc");
     expect(filter_chain_string).not.toContain("room_tone");
+  });
+
+  test("normalize_all_project_takes handles empty or non-existent takes gracefully", async () => {
+    const result = await normalize_all_project_takes("/non/existent/path", "test_project", -19);
+    expect(result.success).toBe(true);
+    expect(result.normalizedCount).toBe(0);
+    expect(result.failedCount).toBe(0);
+    expect(result.targetLufs).toBe(-19);
+  });
+
+  test("normalize_single_audio_file rejects non-existent input files gracefully", async () => {
+    await expect(normalize_single_audio_file("/non/existent/audio.wav", null, -19))
+      .rejects.toThrow("Source audio file does not exist");
   });
 });
 

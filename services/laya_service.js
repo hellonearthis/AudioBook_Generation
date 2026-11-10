@@ -24,6 +24,13 @@ const {
 const { map_emotion_to_auk08_palette } = require("./relationship_state_service");
 const { get_resolved_configuration } = require("./config_service");
 const { normalize_british_dialogue_quotes } = require("./text_sanitizer_service");
+const {
+  LAYA_ESCALATION_CONFIDENCE_THRESHOLD,
+  SPEECH_TAG_VERBS_PATTERN,
+  build_turn_aware_laya_state_payload,
+  apply_turn_history_and_domain_heuristics_to_laya_speaker,
+  prune_speaker_criteria_for_npu
+} = require("./laya_turn_heuristics");
 
 const laya_qc_pipeline_instance = new LayaQCPipeline();
 
@@ -35,6 +42,14 @@ function resolve_laya_decide_url(base_url) {
   }
   return clean;
 }
+
+// WHAT: Persistent HTTP agent for Keep-Alive connection reuse to Laya.
+// WHY: Eliminates TCP three-way handshake overhead for every line attributed in a chapter.
+const laya_http_keep_alive_agent = new http_client_library.Agent({
+  keepAlive: true,
+  keepAliveMsecs: 15000,
+  maxSockets: 10
+});
 
 // WHAT: Local helper to dispatch POST requests to Laya.
 // WHY: Centralizes HTTP communication to local decision engine server with timeout guards and JSON parsing.
@@ -50,6 +65,7 @@ function dispatch_fast_json_post(target_endpoint_url_string, request_payload_obj
         port: parsed_endpoint_url_object.port,
         path: parsed_endpoint_url_object.pathname,
         method: "POST",
+        agent: laya_http_keep_alive_agent,
         timeout: 30000,
         headers: {
           "Content-Type": "application/json",
@@ -84,22 +100,88 @@ function dispatch_fast_json_post(target_endpoint_url_string, request_payload_obj
   });
 }
 
+// Note: LAYA_ESCALATION_CONFIDENCE_THRESHOLD, SPEECH_TAG_VERBS_PATTERN, build_turn_aware_laya_state_payload,
+// and apply_turn_history_and_domain_heuristics_to_laya_speaker are imported from ./laya_turn_heuristics
+
+// WHAT: Escalates a single borderline (<85% confidence) dialogue line to the local llama.cpp server.
+// WHY: Handles the hardest ~10% of untagged literary subtext lines using the already-loaded llama.cpp model
+//      instead of keeping a separate 8B CLM server resident in VRAM on port 8700.
+async function escalate_ambiguous_quote_to_llama(
+  quote_text,
+  turn_aware_state_object,
+  cast_names_list,
+  lm_studio_api_url_address
+) {
+  const active_cast = Array.isArray(cast_names_list) ? cast_names_list.filter((name) => name && name !== "Narrator") : [];
+  if (active_cast.length === 0) return null;
+
+  const turn_context_lines = [];
+  if (turn_aware_state_object && turn_aware_state_object.previous_speaker_2) {
+    turn_context_lines.push(`Two lines ago speaker: ${turn_aware_state_object.previous_speaker_2}`);
+  }
+  if (turn_aware_state_object && turn_aware_state_object.previous_speaker_1) {
+    turn_context_lines.push(`Previous line speaker: ${turn_aware_state_object.previous_speaker_1}`);
+  }
+
+  const prompt_content = [
+    `Active characters: ${active_cast.join(", ")}`,
+    ...turn_context_lines,
+    `Paragraph context: ${(turn_aware_state_object && turn_aware_state_object.full_paragraph) || quote_text}`,
+    `Target spoken line: "${quote_text}"`,
+    `Respond with ONLY the exact name of the character who spoke the target line from the active characters list.`
+  ].join("\n");
+
+  const llm_response = await dispatch_fast_json_post(lm_studio_api_url_address, {
+    messages: [
+      { role: "system", content: "You are a precise literary dialogue attribution resolver. Reply with ONLY the character name." },
+      { role: "user", content: prompt_content }
+    ],
+    temperature: 0.0,
+    max_tokens: 32
+  });
+
+  const raw_reply = (
+    llm_response &&
+    llm_response.choices &&
+    llm_response.choices[0] &&
+    llm_response.choices[0].message &&
+    llm_response.choices[0].message.content
+  )
+    ? String(llm_response.choices[0].message.content).trim()
+    : "";
+
+  if (!raw_reply) return null;
+  const matched_cast = active_cast.find(
+    (name) => raw_reply.toLowerCase() === name.toLowerCase() || raw_reply.toLowerCase().includes(name.toLowerCase())
+  );
+  return matched_cast || null;
+}
+
+// Note: prune_speaker_criteria_for_npu is imported from ./laya_turn_heuristics
+
 // WHAT: Creates a Laya classifier adapter adhering to the Pass 2 attribution interface.
-// WHY: Allows the two-stage attribution engine to query ModernBERT with forward & reverse options.
+// WHY: Allows the two-stage attribution engine to query ModernBERT with forward & reverse options and turn history.
 function create_laya_speaker_attribution_adapter(laya_decide_target_url) {
   return {
     name: "laya",
-    async choose({ context, question, options }) {
+    async choose({ context, question, options, turn_history }) {
       const candidate_criteria_map = {};
-      options.forEach((single_option) => {
+      const maximum_options_capacity = (typeof process !== "undefined" && process.env && process.env.LAYA_MAX_OPTIONS) ? parseInt(process.env.LAYA_MAX_OPTIONS, 10) : 32;
+      const safe_options = options.length > maximum_options_capacity ? options.slice(0, maximum_options_capacity) : options;
+      safe_options.forEach((single_option) => {
         candidate_criteria_map[single_option.id] = `dialogue spoken by ${single_option.label}`;
       });
+      const previous_speaker_1 = (turn_history && (turn_history.previous_speaker_1 || turn_history.last_speaker)) || null;
+      const previous_speaker_2 = (turn_history && turn_history.previous_speaker_2) || null;
       const decide_request_payload = {
         state: {
           quote: context,
           preceding_context: "",
           following_context: "",
-          full_paragraph: context
+          full_paragraph: context,
+          last_speaker: previous_speaker_1,
+          previous_speaker_1: previous_speaker_1,
+          previous_speaker_2: previous_speaker_2
         },
         questions: {
           speaker: {
@@ -124,47 +206,7 @@ function create_laya_speaker_attribution_adapter(laya_decide_target_url) {
   };
 }
 
-// WHAT: Creates a CLM-8B classifier adapter adhering to the Pass 2 attribution interface.
-// WHY: Allows contrastive attribution with option flipping and score distributions.
-function create_clm_speaker_attribution_adapter(clm_systemone_target_url) {
-  return {
-    name: "clm",
-    async choose({ context, question, options }) {
-      const candidate_criteria_map = {};
-      options.forEach((single_option) => {
-        candidate_criteria_map[single_option.id] = `dialogue spoken by ${single_option.label}`;
-      });
-      const decide_request_payload = {
-        state: {
-          quote: context,
-          preceding_context: "",
-          following_context: "",
-          full_paragraph: context
-        },
-        questions: {
-          speaker: {
-            type: "choice",
-            instructions: question,
-            criteria: candidate_criteria_map
-          }
-        }
-      };
-      const clm_response = await dispatch_fast_json_post(clm_systemone_target_url, decide_request_payload);
-      const speaker_answer = (clm_response && clm_response.answers && clm_response.answers.speaker) || {};
-      const candidate_scores_map = speaker_answer.scores || {};
-      if (Object.keys(candidate_scores_map).length === 0 && speaker_answer.choice) {
-        const confidence_value = typeof speaker_answer.confidence === "number" ? speaker_answer.confidence : 0.75;
-        const remainder_share = options.length > 1 ? (1.0 - confidence_value) / (options.length - 1) : 0;
-        options.forEach((single_option) => {
-          candidate_scores_map[single_option.id] = (single_option.id === speaker_answer.choice) ? confidence_value : remainder_share;
-        });
-      }
-      return { scores: candidate_scores_map };
-    }
-  };
-}
-
-function register_laya_clm_handlers(ipcMain, getDetectUnmarkedSpans, getDetectUnmarkedJoint) {
+function register_laya_handlers(ipcMain, getDetectUnmarkedSpans, getDetectUnmarkedJoint) {
   // WHAT: Checks health status of the local Laya Decision Engine (FastAPI on port 8765).
   // WHY: Verifies Laya is running and reports currently loaded classification models.
   ipcMain.handle("ai:laya-status", async (ipc_event_context, request_arguments) => {
@@ -401,6 +443,7 @@ function register_laya_clm_handlers(ipcMain, getDetectUnmarkedSpans, getDetectUn
         }
       }
       let completed_dialogue_lines_count = 0;
+      const recent_speaker_turns_history_list = [];
 
       notify_attribution_progress({
         phase: is_unmarked_mode ? "Pass 2: Scanning unmarked dialogue" : `Preparing ${attribution_engine.toUpperCase()} attribution pass...`,
@@ -415,6 +458,7 @@ function register_laya_clm_handlers(ipcMain, getDetectUnmarkedSpans, getDetectUn
       for (let paragraph_index = 0; paragraph_index < paragraphs_list.length; paragraph_index++) {
         const paragraph_string = paragraphs_list[paragraph_index];
         const quote_tasks = [];
+        const paragraph_segments = [];
 
         if (is_unmarked_mode) {
           notify_attribution_progress({
@@ -532,7 +576,7 @@ function register_laya_clm_handlers(ipcMain, getDetectUnmarkedSpans, getDetectUn
             for (let span_sub_index = 0; span_sub_index < paragraph_spans.length; span_sub_index++) {
               const span_item = paragraph_spans[span_sub_index];
               if (span_item.type === "narrator") {
-                script_segments.push({
+                paragraph_segments.push({
                   type: "narrator",
                   speaker: "Narrator",
                   text: span_item.text,
@@ -546,8 +590,10 @@ function register_laya_clm_handlers(ipcMain, getDetectUnmarkedSpans, getDetectUn
                 const span_end_position = span_position >= 0 ? span_position + span_item.text.length : 0;
                 const context_after_dialogue = span_end_position > 0 ? paragraph_string.substring(span_end_position, Math.min(paragraph_string.length, span_end_position + 120)).trim() : "";
 
+                const target_slot_index = paragraph_segments.length;
                 quote_tasks.push({
                   quote_text: span_item.text,
+                  target_slot_index,
                   context_state: {
                     quote: span_item.text,
                     preceding_context: context_before_dialogue,
@@ -556,6 +602,7 @@ function register_laya_clm_handlers(ipcMain, getDetectUnmarkedSpans, getDetectUn
                   },
                   unmarked: true
                 });
+                paragraph_segments.push(null);
               }
             }
           }
@@ -567,7 +614,7 @@ function register_laya_clm_handlers(ipcMain, getDetectUnmarkedSpans, getDetectUn
             if (match.index > last_index) {
               const pre_text = paragraph_string.substring(last_index, match.index).trim();
               if (pre_text) {
-                script_segments.push({
+                paragraph_segments.push({
                   type: "narrator",
                   speaker: "Narrator",
                   text: pre_text,
@@ -585,8 +632,10 @@ function register_laya_clm_handlers(ipcMain, getDetectUnmarkedSpans, getDetectUn
             const context_before = paragraph_string.substring(Math.max(0, quote_start - 120), quote_start).trim();
             const context_after = paragraph_string.substring(quote_end, Math.min(paragraph_string.length, quote_end + 120)).trim();
 
+            const target_slot_index = paragraph_segments.length;
             quote_tasks.push({
               quote_text,
+              target_slot_index,
               context_state: {
                 quote: quote_text,
                 preceding_context: context_before,
@@ -595,6 +644,7 @@ function register_laya_clm_handlers(ipcMain, getDetectUnmarkedSpans, getDetectUn
               },
               unmarked: false
             });
+            paragraph_segments.push(null);
 
             last_index = quotation_regex.lastIndex;
           }
@@ -602,7 +652,7 @@ function register_laya_clm_handlers(ipcMain, getDetectUnmarkedSpans, getDetectUn
           if (last_index < paragraph_string.length) {
             const post_text = paragraph_string.substring(last_index).trim();
             if (post_text) {
-              script_segments.push({
+              paragraph_segments.push({
                 type: "narrator",
                 speaker: "Narrator",
                 text: post_text,
@@ -624,15 +674,6 @@ function register_laya_clm_handlers(ipcMain, getDetectUnmarkedSpans, getDetectUn
               snippet: paragraph_string.slice(0, 80),
               speaker: "Narrator"
             });
-
-            script_segments.push({
-              type: "narrator",
-              speaker: "Narrator",
-              text: paragraph_string,
-              direction: "calm, steady narration",
-              confidence: 1.0,
-              engine: "narrator"
-            });
           }
         }
 
@@ -649,38 +690,94 @@ function register_laya_clm_handlers(ipcMain, getDetectUnmarkedSpans, getDetectUn
             snippet: quote_tasks[0].quote_text.slice(0, 80)
           });
 
-          const laya_predictions = await Promise.all(
-            quote_tasks.map(async (task_item) => {
-              const decide_payload = {
-                state: task_item.context_state,
-                questions: {
-                  speaker: {
-                    type: "choice",
-                    instructions: "Which character speaks this dialogue based on the surrounding context and speech tags?",
-                    criteria: candidate_speaker_criteria
-                  },
-                  emotion: {
-                    type: "choice",
-                    instructions: "What is the emotional tone or delivery style for this spoken dialogue?",
-                    criteria: emotion_palette_criteria
-                  },
-                  energy: {
-                    type: "score",
-                    instructions: "Rate the vocal intensity or volume of this spoken line",
-                    criteria: ["soft / intimate murmur", "moderate / normal conversational volume", "intense / shouting / forceful"]
-                  }
-                }
-              };
+          const laya_predictions = [];
+          for (let task_sub_index = 0; task_sub_index < quote_tasks.length; task_sub_index++) {
+            const task_item = quote_tasks[task_sub_index];
+            const turn_aware_context_state = build_turn_aware_laya_state_payload(
+              task_item.context_state,
+              recent_speaker_turns_history_list
+            );
 
-              const laya_response = await dispatch_fast_json_post(laya_decide_target_url, decide_payload);
-              return {
-                quote_text: task_item.quote_text,
-                unmarked: task_item.unmarked,
-                answers: laya_response.answers || {},
-                engine: "laya"
-              };
-            })
-          );
+            const decide_payload = {
+              state: turn_aware_context_state,
+              questions: {
+                speaker: {
+                  type: "choice",
+                  instructions: "Which character speaks this dialogue based on the surrounding context and speech tags?",
+                  criteria: prune_speaker_criteria_for_npu(
+                    candidate_speaker_criteria,
+                    task_item.context_state.full_paragraph || task_item.quote_text,
+                    recent_speaker_turns_history_list,
+                    (typeof process !== "undefined" && process.env && process.env.LAYA_MAX_OPTIONS ? parseInt(process.env.LAYA_MAX_OPTIONS, 10) : 32)
+                  )
+                },
+                emotion: {
+                  type: "choice",
+                  instructions: "What is the emotional tone or delivery style for this spoken dialogue?",
+                  criteria: emotion_palette_criteria
+                },
+                energy: {
+                  type: "score",
+                  instructions: "Rate the vocal intensity or volume of this spoken line",
+                  criteria: ["soft / intimate murmur", "moderate / normal conversational volume", "intense / shouting / forceful"]
+                }
+              }
+            };
+
+            const laya_response = await dispatch_fast_json_post(laya_decide_target_url, decide_payload);
+            const raw_speaker_answer = (laya_response && laya_response.answers && laya_response.answers.speaker) || {};
+
+            // Apply turn history & domain heuristics (speech tag boost, vocative penalty, alternation bonus)
+            const enriched_speaker_answer = apply_turn_history_and_domain_heuristics_to_laya_speaker(
+              raw_speaker_answer,
+              turn_aware_context_state,
+              cast_names,
+              recent_speaker_turns_history_list,
+              task_sub_index === 0
+            );
+
+            // Optimization 3: If confidence is still borderline (<85%) in multi-character scenes, escalate to llama.cpp
+            if (
+              enriched_speaker_answer.confidence < LAYA_ESCALATION_CONFIDENCE_THRESHOLD &&
+              cast_names.length >= 2 &&
+              lm_studio_api_url_address
+            ) {
+              try {
+                const escalated_speaker = await escalate_ambiguous_quote_to_llama(
+                  task_item.quote_text,
+                  turn_aware_context_state,
+                  cast_names,
+                  lm_studio_api_url_address
+                );
+                if (escalated_speaker) {
+                  enriched_speaker_answer.choice = escalated_speaker;
+                  enriched_speaker_answer.confidence = 0.90;
+                  enriched_speaker_answer.evidence = "llama_escalation";
+                }
+              } catch (escalate_err) {
+                // Non-blocking: keep enriched Laya answer on timeout
+              }
+            }
+
+            const chosen_turn_speaker = enriched_speaker_answer.choice || "Character";
+            recent_speaker_turns_history_list.push(chosen_turn_speaker);
+            if (recent_speaker_turns_history_list.length > 10) {
+              recent_speaker_turns_history_list.shift();
+            }
+
+            const merged_answers = {
+              ...(laya_response.answers || {}),
+              speaker: enriched_speaker_answer
+            };
+
+            laya_predictions.push({
+              quote_text: task_item.quote_text,
+              target_slot_index: task_item.target_slot_index,
+              unmarked: task_item.unmarked,
+              answers: merged_answers,
+              engine: enriched_speaker_answer.evidence === "llama_escalation" ? "llama" : "laya"
+            });
+          }
 
           laya_predictions.forEach((single_prediction_entry) => {
             completed_dialogue_lines_count++;
@@ -742,7 +839,7 @@ function register_laya_clm_handlers(ipcMain, getDetectUnmarkedSpans, getDetectUn
               confidence: speaker_confidence
             });
 
-            script_segments.push({
+            const dialogue_segment = {
               type: "dialogue",
               speaker: final_speaker,
               text: single_prediction_entry.quote_text,
@@ -758,8 +855,23 @@ function register_laya_clm_handlers(ipcMain, getDetectUnmarkedSpans, getDetectUn
               workflowOverride: matching_existing_segment ? (matching_existing_segment.workflowOverride || null) : null,
               is_user_locked: is_user_locked,
               proposed_diff: proposed_diff
-            });
+            };
+
+            if (typeof single_prediction_entry.target_slot_index === "number" && paragraph_segments[single_prediction_entry.target_slot_index] === null) {
+              paragraph_segments[single_prediction_entry.target_slot_index] = dialogue_segment;
+            } else {
+              paragraph_segments.push(dialogue_segment);
+            }
           });
+        }
+
+        // WHAT: Append paragraph segments in exact chronological order.
+        // WHY: Guarantees that narrator prose and dialogue appear in natural manuscript sequence without duplicates.
+        for (let seg_idx = 0; seg_idx < paragraph_segments.length; seg_idx++) {
+          const seg_item = paragraph_segments[seg_idx];
+          if (seg_item) {
+            script_segments.push(seg_item);
+          }
         }
       }
 
@@ -811,7 +923,15 @@ function register_laya_clm_handlers(ipcMain, getDetectUnmarkedSpans, getDetectUn
   });
 }
 
+const register_laya_clm_handlers = register_laya_handlers;
+
 module.exports = {
+  register_laya_handlers,
   register_laya_clm_handlers,
-  laya_qc_pipeline_instance
+  laya_qc_pipeline_instance,
+  build_turn_aware_laya_state_payload,
+  apply_turn_history_and_domain_heuristics_to_laya_speaker,
+  prune_speaker_criteria_for_npu,
+  LAYA_ESCALATION_CONFIDENCE_THRESHOLD,
+  SPEECH_TAG_VERBS_PATTERN
 };

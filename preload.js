@@ -500,6 +500,18 @@ contextBridge.exposeInMainWorld("audiobook_api", {
     return ipcRenderer.invoke("mastering:preview-chapter-timeline", preview_options);
   },
 
+  // WHAT: Normalizes an individual audio file to target integrated LUFS.
+  // WHY: Standardizes volume variations on single takes on-demand.
+  normalize_single_take: (options) => {
+    return ipcRenderer.invoke("mastering:normalize-single-take", options);
+  },
+
+  // WHAT: Batch normalizes all audio takes in the project workspace to target LUFS (-19 LUFS default).
+  // WHY: Balances volume across all characters and scenes without re-synthesizing takes.
+  normalize_all_project_takes: (options) => {
+    return ipcRenderer.invoke("mastering:normalize-all-takes", options);
+  },
+
   // WHAT: Scans manuscript for rare capitalized words, proper nouns, and acronyms for pronunciation review.
   // WHY: Discovers fantasy names and unusual terms before synthesis begins.
   scan_manuscript_rare_tokens: (text, options) => {

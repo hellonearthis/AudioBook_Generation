@@ -86,8 +86,7 @@ JSON SCHEMA:
       "voice_profile": "string (Detailed acoustic profile: texture, pitch, timbre, delivery pace)",
       "identity_background": "string (Role, approximate age, life experience, narrative weight)",
       "physical_appearance": "string (Stature, attire, posture, physical tells grounding vocal weight)",
-      "personality_traits": "string (Core conviction, demeanor vs internal nature, motivations)",
-      "personal_motto": "string (Defining philosophy or characteristic quote)"
+      "personality_traits": "string (Core conviction, demeanor vs internal nature, motivations)"
     }
   ],
   "relationships": [

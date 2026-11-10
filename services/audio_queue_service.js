@@ -43,8 +43,24 @@ const {
 
 const {
   compile_auk_emotional_instruction,
+  build_auk_clone_instruction,
   resolve_emotional_intensity_band
 } = require("./emotional_arc_service");
+
+const {
+  build_accent_tuned_voice_profile
+} = require("./accent_tuning_service");
+
+const {
+  compute_speech_duration_seconds,
+  compute_adaptive_poll_interval_ms
+} = require("./audio_duration_estimator");
+
+const {
+  format_natural_auk_voice_description,
+  transform_simple_emotion_label_into_rich_description_string,
+  assemble_directorial_speech_prompt_blocks
+} = require("./audio_prompt_formatter");
 
 let audio_generation_task_queue = [];
 let audio_generation_queue_is_processing = false;
@@ -76,39 +92,56 @@ function get_cloned_workflow_template(workflow_template_absolute_path) {
 }
 
 // WHAT: In-memory cache for compiled project pronunciation lexicon rules.
-// WHY: Prevents reading and compiling lexicon.json on every single line in a queue batch.
+// WHY: Prevents reading and compiling lexicon rules on every single line in a queue batch,
+//      while automatically invalidating whenever lexicon.json or project_state.json updates.
 let cached_project_lexicon_path = null;
 let cached_compiled_lexicon_rules = null;
+let cached_lexicon_mtime_ms = 0;
 
 function get_compiled_project_lexicon(project_root_directory_path) {
   const lexicon_file_path = path_library.join(project_root_directory_path, "lexicon.json");
-  if (cached_project_lexicon_path === lexicon_file_path && cached_compiled_lexicon_rules !== null) {
+  const project_state_file_path = path_library.join(project_root_directory_path, "project_state.json");
+
+  let current_mtime_ms = 0;
+  if (filesystem_library.existsSync(lexicon_file_path)) {
+    try { current_mtime_ms = Math.max(current_mtime_ms, filesystem_library.statSync(lexicon_file_path).mtimeMs); } catch (_) {}
+  }
+  if (filesystem_library.existsSync(project_state_file_path)) {
+    try { current_mtime_ms = Math.max(current_mtime_ms, filesystem_library.statSync(project_state_file_path).mtimeMs); } catch (_) {}
+  }
+
+  if (cached_project_lexicon_path === lexicon_file_path && cached_compiled_lexicon_rules !== null && cached_lexicon_mtime_ms === current_mtime_ms) {
     return cached_compiled_lexicon_rules;
   }
+
   const loaded_entries = load_project_lexicon_from_disk(project_root_directory_path);
   cached_compiled_lexicon_rules = compile_lexicon_rules(loaded_entries);
   cached_project_lexicon_path = lexicon_file_path;
+  cached_lexicon_mtime_ms = current_mtime_ms;
   return cached_compiled_lexicon_rules;
 }
 
 /**
- * WHAT: Applies micro-pacing silence padding (pre-pause and post-pause) via FFmpeg.
- * WHY: Line Inspector allows fine-grained pause control before and after speech lines.
- *      Pre-delay and post-padding ensure realistic sentence boundaries and breath room.
+ * WHAT: Applies micro-pacing silence padding and EBU R128 loudness normalization via FFmpeg.
+ * WHY: Standardizes volume levels across all characters (-19 LUFS default) and ensures realistic sentence boundaries and breath room.
  * 
  * @param {string} input_audio_path - Source audio path from ComfyUI output.
  * @param {string} output_audio_path - Destination audio path.
  * @param {number} pre_pause_ms - Milliseconds of silence to prepend.
  * @param {number} post_pause_ms - Milliseconds of silence to append.
+ * @param {number} target_lufs - Target integrated loudness (-19 LUFS standard).
  * @returns {Promise<void>}
  */
-async function apply_audio_pacing_padding(input_audio_path, output_audio_path, pre_pause_ms, post_pause_ms) {
+async function apply_audio_pacing_padding(input_audio_path, output_audio_path, pre_pause_ms, post_pause_ms, target_lufs = -19) {
   const audio_filters = [];
   if (pre_pause_ms > 0) {
     audio_filters.push(`adelay=${pre_pause_ms}:all=1`);
   }
   if (post_pause_ms > 0) {
     audio_filters.push(`apad=pad_dur=${(post_pause_ms / 1000).toFixed(3)}`);
+  }
+  if (typeof target_lufs === "number" && target_lufs < 0) {
+    audio_filters.push(`loudnorm=I=${target_lufs}:TP=-1.5:LRA=11`);
   }
 
   if (audio_filters.length === 0) {
@@ -252,69 +285,30 @@ function fetch_comfyui_queue_history(comfyui_server_endpoint, target_prompt_id) 
   });
 }
 
-/**
- * WHAT: Computes progressive, adaptive polling sleep intervals for ComfyUI generation checks.
- * WHY: Short lines or warm models finish in ~300ms-800ms. Checking at 200ms catches completed takes
- *      immediately, shaving up to 800ms of dead sleep off every take, while backing off gracefully
- *      for longer takes to avoid hammering the local HTTP server.
- * 
- * @param {number} iteration_count - The current polling loop iteration index.
- * @returns {number} Milliseconds to delay before next history check.
- */
-function compute_adaptive_poll_interval_ms(iteration_count) {
-  if (iteration_count < 5) {
-    return 200; // First second: 5 fast checks (200ms, 400ms, 600ms, 800ms, 1000ms)
-  }
-  if (iteration_count < 15) {
-    return 400; // Seconds 2-6: checks every 400ms
-  }
-  return 800; // Long renders: check every 800ms
-}
-
 // WHAT: Programmatic Refresh of ComfyUI model directories and object definitions.
 // WHY: Ensures new saved voices are immediately recognized by ComfyUI without a manual restart.
 async function refresh_comfyui_models(comfyui_api_url) {
   return new Promise((resolve_refresh_promise, reject_refresh_promise) => {
-    const comfyui_post_request_handle = http_client_library.request(`${comfyui_api_url}/free`, { method: 'POST' }, (comfyui_free_response_stream) => {
-      http_client_library.get(`${comfyui_api_url}/object_info`, (comfyui_object_info_response_stream) => {
-        resolve_refresh_promise(true);
-      }).on('error', reject_refresh_promise);
-    });
+    const serialized_payload = JSON.stringify({ unload_models: true, free_memory: true });
+    const comfyui_post_request_handle = http_client_library.request(
+      `${comfyui_api_url}/free`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(serialized_payload)
+        }
+      },
+      (comfyui_free_response_stream) => {
+        http_client_library.get(`${comfyui_api_url}/object_info`, (comfyui_object_info_response_stream) => {
+          resolve_refresh_promise(true);
+        }).on('error', reject_refresh_promise);
+      }
+    );
     comfyui_post_request_handle.on('error', reject_refresh_promise);
+    comfyui_post_request_handle.write(serialized_payload);
     comfyui_post_request_handle.end();
   });
-}
-
-// WHAT: Transforming a simple, potentially vague voice emotional state label into a multi-dimensional, descriptive profile.
-function transform_simple_emotion_label_into_rich_description_string(raw_emotion_label_string) {
-  const normalized_emotion_label_string = raw_emotion_label_string.toLowerCase().trim();
-
-  if (normalized_emotion_label_string.includes("happy") || normalized_emotion_label_string.includes("joyous")) {
-    return "bubbly, energetic, and optimistic";
-  }
-  if (normalized_emotion_label_string.includes("sad") || normalized_emotion_label_string.includes("somber") || normalized_emotion_label_string.includes("melancholy")) {
-    return "hollow, breathy, and melancholic";
-  }
-  if (normalized_emotion_label_string.includes("angry") || normalized_emotion_label_string.includes("intense")) {
-    return "intense, aggressive, and booming";
-  }
-  if (normalized_emotion_label_string.includes("fearful") || normalized_emotion_label_string.includes("anxious") || normalized_emotion_label_string.includes("terrified") || normalized_emotion_label_string.includes("trembling")) {
-    return "shaky, trembling, and anxious";
-  }
-  if (normalized_emotion_label_string.includes("whispered") || normalized_emotion_label_string.includes("intimate") || normalized_emotion_label_string.includes("whisper")) {
-    return "intimate, quiet, and breathy";
-  }
-  if (normalized_emotion_label_string.includes("excited")) {
-    return "joyous, rapid, and enthusiastic";
-  }
-  if (normalized_emotion_label_string.includes("surprised") || normalized_emotion_label_string.includes("shocked")) {
-    return "shocked, breathless, and wide-eyed";
-  }
-  if (normalized_emotion_label_string.includes("disgusted") || normalized_emotion_label_string.includes("bitter")) {
-    return "bitter, sneering, and resentful";
-  }
-
-  return raw_emotion_label_string;
 }
 
 // WHAT: Core worker function that handles the background synthesis queue sequentially.
@@ -405,76 +399,69 @@ async function execute_sequential_generation_queue(getMainWindow) {
     const segment_render_block = current_active_task.script_segment_data.render || {};
 
     let active_workflow_type = cell_override_mapping.workflowType || "inherit";
-    if (active_workflow_type === "inherit") {
-      // WHAT: Division of labour engine routing:
-      // If segment explicitly declares render.engine, route accordingly.
-      // Otherwise, dialogue with an established voice reference clip routes to AuK Zero-Shot Voice Clone,
-      // while Narrator or unreferenced voices route to Qwen3.
-      if (segment_render_block.engine === "auk") {
+    if (active_workflow_type === "inherit" || active_workflow_type === "custom" || active_workflow_type === "design") {
+      // WHAT: Pure AuK Engine Routing:
+      // If a reference audio or anchor WAV exists, route to AuK Zero-Shot Voice Clone.
+      // Otherwise, route to AuK Instruct-TTS (AuK Voice Design from text prompt + seed).
+      const has_reference_or_anchor = Boolean(
+        global_character_mapping.anchorFilePath ||
+        global_character_mapping.voice?.reference_audio ||
+        global_character_mapping.referenceAudioPath ||
+        cell_override_mapping.referenceAudioPath
+      );
+
+      if (global_character_mapping.workflowType === "auk_voice_clone" || global_character_mapping.synthesisMode === "auk_clone") {
         active_workflow_type = "auk_voice_clone";
-      } else if (segment_render_block.engine === "qwen3") {
-        active_workflow_type = (active_speaker_name === "Narrator") ? "custom" : "design";
-      } else if (global_character_mapping.workflowType) {
-        active_workflow_type = global_character_mapping.workflowType;
-      } else if (global_character_mapping.synthesisMode === "auk_clone" || global_character_mapping.synthesisMode === "auk") {
-        active_workflow_type = "auk_voice_clone";
-      } else if (active_speaker_name !== "Narrator" && (global_character_mapping.anchorFilePath || global_character_mapping.voice?.reference_audio || global_character_mapping.referenceAudioPath)) {
+      } else if (global_character_mapping.workflowType === "auk_instruct_tts" || global_character_mapping.synthesisMode === "auk_design") {
+        active_workflow_type = "auk_instruct_tts";
+      } else if (has_reference_or_anchor) {
         active_workflow_type = "auk_voice_clone";
       } else {
-        active_workflow_type = "custom";
+        active_workflow_type = "auk_instruct_tts";
       }
     }
 
-    let is_anchor_rerouted_to_clone_workflow = false;
-    let resolved_anchor_wav_absolute_path = null;
-    let resolved_anchor_transcript_text = null;
-
-    let is_saved_voice_rerouted = false;
-    let resolved_saved_voice_filename = null;
-
-    if (global_character_mapping.savedVoiceFilename && active_workflow_type !== "design" && !active_workflow_type.startsWith("auk")) {
-      is_saved_voice_rerouted = true;
-      active_workflow_type = "load_custom_voice";
-      resolved_saved_voice_filename = global_character_mapping.savedVoiceFilename;
-      console.log(`[Custom Voice Reroute] Character "${active_speaker_name}" has a globally saved voice model. Rerouting to loadCustomVoice.`);
+    // WHAT: Normalize legacy workflow aliases to pure AuK workflows
+    if (active_workflow_type === "design" || active_workflow_type === "custom" || active_workflow_type === "seed") {
+      const has_reference_or_anchor = Boolean(
+        global_character_mapping.anchorFilePath ||
+        global_character_mapping.voice?.reference_audio ||
+        global_character_mapping.referenceAudioPath ||
+        cell_override_mapping.referenceAudioPath
+      );
+      active_workflow_type = has_reference_or_anchor ? "auk_voice_clone" : "auk_instruct_tts";
     }
 
     let workflow_filename;
-    if (active_workflow_type === "auk_voice_clone" || active_workflow_type === "auk_clone") {
+    if (active_workflow_type === "auk_voice_clone" || active_workflow_type === "auk_clone" || active_workflow_type === "clone") {
+      active_workflow_type = "auk_voice_clone";
       workflow_filename = "AuK-02-Voice-Clone_api.json";
-    } else if (active_workflow_type === "auk_instruct_tts" || active_workflow_type === "auk_instruct") {
-      workflow_filename = "AuK-01-Instruct-TTS_api.json";
-    } else if (active_workflow_type === "load_custom_voice") {
-      workflow_filename = "QWEN3-TTS-loadCustomVoice_api.json";
-    } else if (active_workflow_type === "design") {
-      workflow_filename = "Qwen3-tts-DesignVoice_API.json";
-    } else if (active_workflow_type === "clone") {
-      if (filesystem_library.existsSync(path_library.join(__dirname, "..", "comfyui_workflows", "Qwen3-tts-voiceClone_API.json"))) {
-        workflow_filename = "Qwen3-tts-voiceClone_API.json";
-      } else {
-        workflow_filename = "AuK-02-Voice-Clone_api.json";
-        active_workflow_type = "auk_voice_clone";
-      }
     } else {
-      if (filesystem_library.existsSync(path_library.join(__dirname, "..", "comfyui_workflows", "Qwen3-tts_CustomVoice_API.json"))) {
-        workflow_filename = "Qwen3-tts_CustomVoice_API.json";
-      } else if (filesystem_library.existsSync(path_library.join(__dirname, "..", "comfyui_workflows", "AuK-01-Instruct-TTS_api.json"))) {
-        workflow_filename = "AuK-01-Instruct-TTS_api.json";
-        active_workflow_type = "auk_instruct_tts";
-      } else {
-        workflow_filename = "Qwen3-tts-DesignVoice_API.json";
-        active_workflow_type = "design";
-      }
+      active_workflow_type = "auk_instruct_tts";
+      workflow_filename = "AuK-01-Instruct-TTS_api.json";
     }
     const workflow_template_absolute_path = path_library.join(__dirname, "..", "comfyui_workflows", workflow_filename);
 
     const comfyui_workflow_nodes_payload = get_cloned_workflow_template(workflow_template_absolute_path);
-
-    let generated_qwen3_style_prompt_string = "";
     
     const speaker_gender_specification = global_character_mapping.gender || "neutral";
     const speaker_age_specification = global_character_mapping.age || "adult";
     const speaker_personality_traits = global_character_mapping.traits || "clear tone";
+    let speaker_voice_profile = (global_character_mapping.voiceProfile || global_character_mapping.baseVoice || "").trim();
+
+    // WHAT: If an accent is configured, dynamically tune the voice profile.
+    // WHY: Injects dialect acoustic markers and filters token conflicts for custom preset and auk instruct workflows.
+    const character_accent_key = cell_override_mapping.accent || global_character_mapping.accent;
+    const character_accent_strength = cell_override_mapping.accentStrength || global_character_mapping.accentStrength || "pronounced";
+    if (character_accent_key && character_accent_key !== "none") {
+      speaker_voice_profile = build_accent_tuned_voice_profile({
+        base_voice_profile: speaker_voice_profile,
+        accent_key: character_accent_key,
+        accent_strength: character_accent_strength,
+        gender: speaker_gender_specification,
+        age: speaker_age_specification
+      });
+    }
     
     let active_pitch_level = "balanced";
     let active_pacing_level = "steady speaking speed";
@@ -539,54 +526,32 @@ async function execute_sequential_generation_queue(getMainWindow) {
       }
     }
 
-    let compiled_voice_quality_block = "";
-    let compiled_prosody_block = "";
-    let compiled_style_block = "";
-    let compiled_emotion_block = "";
-    let rich_emotional_description_string = "";
-
-    if (has_rich_qwen_style_metadata) {
-      rich_emotional_description_string = rich_qwen_style_emotion || active_emotional_state;
-      if (current_active_task.script_segment_data.qwen_style) {
-        const qwen_inline_age = current_active_task.script_segment_data.qwen_style.age_range || speaker_age_specification;
-        const qwen_inline_gender = current_active_task.script_segment_data.qwen_style.gender || speaker_gender_specification;
-        const qwen_inline_pitch = current_active_task.script_segment_data.qwen_style.pitch || active_pitch_level;
-        const qwen_inline_pacing = current_active_task.script_segment_data.qwen_style.pacing || active_pacing_level;
-        const qwen_inline_cadence = current_active_task.script_segment_data.qwen_style.cadence || "steady cadence";
-
-        compiled_voice_quality_block = `Voice Quality: Base voice is ${speaker_age_specification.toLowerCase()} ${speaker_gender_specification.toLowerCase()} with a ${speaker_personality_traits.toLowerCase()} tone. Subtly influenced by a ${qwen_inline_pitch.toLowerCase()} pitch and a ${rich_qwen_style_texture.toLowerCase()} texture.`;
-        compiled_prosody_block = `Prosody: Core pacing is ${active_pacing_level}. Gently inflected with ${qwen_inline_pacing.toLowerCase()} pacing and ${qwen_inline_cadence.toLowerCase()} speech.`;
-        compiled_style_block = `Style: Base style is ${active_acting_style}. Softly nuanced by a ${rich_qwen_style_persona} persona, emphasizing ${rich_qwen_style_technique.toLowerCase()}.`;
-        compiled_emotion_block = `Emotion: Emotionally grounded with subtle layers of ${rich_emotional_description_string}.`;
-      } else {
-        compiled_voice_quality_block = `Voice Quality: Base voice is ${speaker_age_specification.toLowerCase()} ${speaker_gender_specification.toLowerCase()} with a ${speaker_personality_traits.toLowerCase()} tone. Subtly influenced by a ${active_pitch_level} pitch and a ${rich_qwen_style_texture.toLowerCase()} texture.`;
-        compiled_prosody_block = `Prosody: Core pacing is ${active_pacing_level} delivery, gently inflected with ${rich_qwen_style_technique.toLowerCase()} speech.`;
-        compiled_style_block = `Style: Base style is ${active_acting_style}. Softly nuanced by a ${rich_qwen_style_persona} persona.`;
-        compiled_emotion_block = `Emotion: Emotionally grounded with subtle layers of ${rich_emotional_description_string}.`;
-      }
-    } else {
-      rich_emotional_description_string = transform_simple_emotion_label_into_rich_description_string(active_emotional_state);
-      compiled_voice_quality_block = `Voice Quality: ${speaker_age_specification.toLowerCase()} ${speaker_gender_specification.toLowerCase()} with a ${active_pitch_level} pitch and a ${speaker_personality_traits.toLowerCase()} texture.`;
-      compiled_prosody_block = `Prosody: ${active_pacing_level} delivery, featuring steady cadence and rhythmic speech.`;
-      compiled_style_block = `Style: ${active_acting_style}.`;
-      compiled_emotion_block = `Emotion: ${rich_emotional_description_string}.`;
-    }
-
-    // WHAT: Inject Line Inspector subtext, breath intake, and energy intensity into the prompt blocks.
-    // WHY: Ensures actor-guided nuances from Column 3 directly shape the synthesized performance.
-    if (raw_segment_intent) {
-      compiled_emotion_block += ` Subtext and dramatic intent: ${raw_segment_intent}.`;
-      rich_emotional_description_string += ` (intent: ${raw_segment_intent})`;
-    }
-    if (inject_breath_flag) {
-      compiled_prosody_block += ` Delivered with a subtle natural intake of breath before speaking.`;
-    }
-    if (raw_segment_energy !== 1.0) {
-      const energy_label = raw_segment_energy > 1.3 ? "high dynamic energy" : (raw_segment_energy < 0.7 ? "subdued low energy" : "moderate energy");
-      compiled_voice_quality_block += ` Intensity: ${energy_label}.`;
-    }
-
-    generated_qwen3_style_prompt_string = `${compiled_voice_quality_block} ${compiled_prosody_block} ${compiled_style_block} ${compiled_emotion_block}`;
+    const {
+      compiled_voice_quality_block,
+      compiled_prosody_block,
+      compiled_style_block,
+      compiled_emotion_block,
+      rich_emotional_description_string,
+      generated_qwen3_style_prompt_string
+    } = assemble_directorial_speech_prompt_blocks({
+      speaker_gender_specification,
+      speaker_age_specification,
+      speaker_personality_traits,
+      speaker_voice_profile,
+      active_pitch_level,
+      active_pacing_level,
+      active_acting_style,
+      active_emotional_state,
+      has_rich_qwen_style_metadata,
+      rich_qwen_style_texture,
+      rich_qwen_style_persona,
+      rich_qwen_style_technique,
+      rich_qwen_style_emotion,
+      inline_qwen_style_object: current_active_task.script_segment_data.qwen_style || null,
+      raw_segment_intent,
+      inject_breath_flag,
+      raw_segment_energy
+    });
 
     const character_name_deterministic_hash_value = Array.from(active_speaker_name).reduce(
       (running_hash_accumulator, current_character) =>
@@ -709,15 +674,26 @@ async function execute_sequential_generation_queue(getMainWindow) {
         const precompiled_design_prompt_string = cell_override_mapping.designPrompt || 
           global_character_mapping.designPrompt || "";
 
-        const resolved_voice_profile_section = global_character_mapping.voiceProfile || 
+        let resolved_voice_profile_section = (global_character_mapping.voiceProfile || 
           global_character_mapping.baseVoice || 
           global_character_mapping.traits || 
-          "A clean, clear, and natural speaking voice.";
-        const resolved_identity_background_section = global_character_mapping.identityBackground || "";
-        const resolved_physical_appearance_section = global_character_mapping.physicalAppearance || 
-          global_character_mapping.visualDetails || "";
-        const resolved_personality_traits_section = global_character_mapping.personalityTraits || 
-          global_character_mapping.traits || "";
+          "A clean, clear, and natural speaking voice.").trim();
+        const resolved_personality_traits_section = (global_character_mapping.personalityTraits || 
+          global_character_mapping.traits || "").trim();
+
+        // WHAT: If an accent is configured, dynamically tune the voice profile.
+        // WHY: Focuses Qwen3-TTS VoiceDesign on authentic dialect phonetics while preventing token clashes.
+        const character_accent_key = cell_override_mapping.accent || global_character_mapping.accent;
+        const character_accent_strength = cell_override_mapping.accentStrength || global_character_mapping.accentStrength || "pronounced";
+        if (character_accent_key && character_accent_key !== "none") {
+          resolved_voice_profile_section = build_accent_tuned_voice_profile({
+            base_voice_profile: resolved_voice_profile_section,
+            accent_key: character_accent_key,
+            accent_strength: character_accent_strength,
+            gender: speaker_gender_specification,
+            age: speaker_age_specification
+          });
+        }
 
         let structured_custom_voice_style_prompt_string;
 
@@ -725,28 +701,72 @@ async function execute_sequential_generation_queue(getMainWindow) {
         const breath_suffix = inject_breath_flag ? `\nBreath: Preceded by a natural breath intake` : "";
         const intensity_suffix = raw_segment_energy !== 1.0 ? `\nIntensity: ${raw_segment_energy > 1.3 ? "High dynamic energy" : "Subdued gentle energy"}` : "";
 
-        if (precompiled_design_prompt_string && precompiled_design_prompt_string.includes("Voice Profile:")) {
+        // WHAT: Check if the segment specifies an active emotional or directorial delivery deviation.
+        // WHY: If delivery is normal/neutral, omitting the flattening "Delivery: normal, steady speaking speed"
+        //      prevents washing out the speaker's regional accent, distinctive pace, and vocal idiosyncrasies.
+        const is_neutral_delivery = (!active_emotional_state || active_emotional_state === "normal" || active_emotional_state === "neutral") &&
+          active_pitch_level === "balanced" &&
+          active_volume_level === "normal" &&
+          (!active_pacing_level || active_pacing_level.includes("steady"));
+
+        const delivery_suffix = !is_neutral_delivery
+          ? `\nDelivery: ${active_emotional_state}, ${active_pacing_level}, ${active_pitch_level} pitch, ${active_volume_level} volume`
+          : "";
+
+        if (cell_override_mapping.designPrompt) {
           structured_custom_voice_style_prompt_string = 
-            precompiled_design_prompt_string + `\n` +
-            `Delivery: ${active_emotional_state}, ${active_pacing_level}, ${active_pitch_level} pitch, ${active_volume_level} volume` +
+            cell_override_mapping.designPrompt +
+            delivery_suffix +
+            subtext_intent_suffix +
+            breath_suffix +
+            intensity_suffix;
+        } else if (precompiled_design_prompt_string && precompiled_design_prompt_string.includes("Voice Profile:")) {
+          // WHAT: If precompiled card exists, strip out non-acoustic lore (Identity & Background, Physical Appearance).
+          // WHY: Backstory and visual descriptions confuse the TTS acoustic model and trigger unintended regional priors.
+          let cleaned_prompt = precompiled_design_prompt_string
+            .replace(/Character Name:.*?\n/gi, "")
+            .replace(/Identity & Background:.*?(?=\n(?:[A-Z][a-zA-Z\s&]+:|$))/gis, "")
+            .replace(/Physical Appearance:.*?(?=\n(?:[A-Z][a-zA-Z\s&]+:|$))/gis, "")
+            .trim();
+
+          structured_custom_voice_style_prompt_string = 
+            cleaned_prompt +
+            delivery_suffix +
             subtext_intent_suffix +
             breath_suffix +
             intensity_suffix;
         } else {
+          // WHAT: Assemble focused acoustic instructions for Qwen3-TTS VoiceDesign.
+          // WHY: The model requires clean acoustic dimensions (voice profile, gender, age, vocal demeanor).
+          let acoustic_prompt_body = `Voice Profile: ${resolved_voice_profile_section}\n`;
+          if (speaker_gender_specification && speaker_gender_specification.toLowerCase() !== "neutral" && speaker_gender_specification.toLowerCase() !== "unknown") {
+            acoustic_prompt_body += `Gender: ${speaker_gender_specification}\n`;
+          }
+          if (speaker_age_specification && speaker_age_specification.toLowerCase() !== "adult") {
+            acoustic_prompt_body += `Age: ${speaker_age_specification}\n`;
+          }
+          if (resolved_personality_traits_section && resolved_personality_traits_section !== resolved_voice_profile_section) {
+            acoustic_prompt_body += `Vocal Demeanor: ${resolved_personality_traits_section}\n`;
+          }
+
+          // WHAT: Anti-reverb studio isolation conditioning.
+          // WHY: Diffusion speech models hallucinate ambient room decay and slapback echo unless explicitly grounded in a dead booth.
+          acoustic_prompt_body += `Acoustic Environment: Dry studio recording, close-microphone, soundproof vocal booth, zero reverb, zero echo.\n`;
+
           structured_custom_voice_style_prompt_string = 
-            `Character Name: ${active_speaker_name}\n` +
-            `Voice Profile: ${resolved_voice_profile_section}\n` +
-            (resolved_identity_background_section ? `Identity & Background: ${resolved_identity_background_section}\n` : "") +
-            (resolved_physical_appearance_section ? `Physical Appearance: ${resolved_physical_appearance_section}\n` : "") +
-            (resolved_personality_traits_section ? `Personality Traits: ${resolved_personality_traits_section}\n` : "") +
-            `Delivery: ${active_emotional_state}, ${active_pacing_level}, ${active_pitch_level} pitch, ${active_volume_level} volume` +
+            acoustic_prompt_body.trim() +
+            delivery_suffix +
             subtext_intent_suffix +
             breath_suffix +
             intensity_suffix;
         }
 
+        if (structured_custom_voice_style_prompt_string && !structured_custom_voice_style_prompt_string.includes("Dry studio")) {
+          structured_custom_voice_style_prompt_string += "\nAcoustic Environment: Dry studio recording, close-microphone, soundproof vocal booth, zero reverb, zero echo.";
+        }
+
         comfyui_workflow_nodes_payload["43"].inputs.value = (structured_custom_voice_style_prompt_string && structured_custom_voice_style_prompt_string.trim())
-          || `Character Name: ${active_speaker_name}\nVoice Profile: A clean, clear, and natural speaking voice.`;
+          || `Voice Profile: ${resolved_voice_profile_section}`;
       }
       if (comfyui_workflow_nodes_payload["38"]) {
         comfyui_workflow_nodes_payload["38"].inputs.seed = active_seed_value;
@@ -901,48 +921,31 @@ async function execute_sequential_generation_queue(getMainWindow) {
 
       // WHAT: Synthesizing plain-language instruction and duration estimate for AuK.
       // WHY: AuK Zero-Shot Voice Clone uses the reference audio for static character vocal identity,
-      //      while the secondary input carries the line-specific instruction (emotion, relationship state, subtext).
-      let auk_instruction = segment_render_block.instruction || 
-                            current_active_task.script_segment_data.direction || 
-                            current_active_task.script_segment_data.delivery?.instruction || "";
+      //      while the secondary input carries the line-specific instruction (emotion, delivery notes, relationship state, subtext).
+      const raw_intensity = segment_render_block.intensity ?? current_active_task.script_segment_data.intensity ?? 0.4;
+      const raw_expression = segment_render_block.expression ?? current_active_task.script_segment_data.expression ?? "balanced";
+      const adjusted_intensity = Math.min(1.0, Math.max(0.1, raw_intensity * (raw_segment_energy || 1.0)));
+      const raw_line_direction = segment_render_block.instruction || 
+                                 current_active_task.script_segment_data.direction || 
+                                 current_active_task.script_segment_data.delivery?.instruction || "";
 
-      if (!auk_instruction) {
-        const raw_intensity = segment_render_block.intensity ?? current_active_task.script_segment_data.intensity ?? 0.4;
-        const raw_expression = segment_render_block.expression ?? current_active_task.script_segment_data.expression ?? "balanced";
-        const adjusted_intensity = Math.min(1.0, Math.max(0.1, raw_intensity * (raw_segment_energy || 1.0)));
-        auk_instruction = compile_auk_emotional_instruction({
-          emotion: active_emotional_state || "neutral",
-          intensity_value: adjusted_intensity,
-          expression: raw_expression,
-          dialogue_text: phonetically_conditioned_dialogue_text
-        });
-      }
+      const auk_instruction = build_auk_clone_instruction({
+        direction: raw_line_direction,
+        emotion: active_emotional_state || "neutral",
+        intensity_value: adjusted_intensity,
+        expression: raw_expression,
+        intent: raw_segment_intent,
+        inject_breath: inject_breath_flag,
+        dialogue_text: phonetically_conditioned_dialogue_text
+      });
 
-      // WHAT: Append Line Inspector subtext and breath intake into AuK secondary instruction.
-      // WHY: Guides the zero-shot voice clone model with dramatic subtext and natural breath pacing.
-      if (raw_segment_intent) {
-        auk_instruction = auk_instruction
-          ? `${auk_instruction}. Subtext: ${raw_segment_intent}`
-          : `Subtext: ${raw_segment_intent}`;
-      }
-
-      if (inject_breath_flag) {
-        auk_instruction = auk_instruction
-          ? `${auk_instruction}. Preceded by an audible, subtle intake of breath.`
-          : `Preceded by an audible, subtle intake of breath.`;
-      }
-
-      // WHAT: Estimating duration from word count or explicit gen_seconds hint.
+      // WHAT: Estimating duration from word count or explicit gen_seconds hint via pure calculator.
       // WHY: AuK accepts an explicit generation duration hint to ensure correct speech cadence.
       //      ComfyUI AuK docs require reference + generated audio to fit within 30 seconds total.
-      let estimated_seconds = 3;
-      if (segment_render_block.gen_seconds) {
-        estimated_seconds = Math.max(1, Math.min(28, Math.round(Number(segment_render_block.gen_seconds) * 10) / 10));
-      } else {
-        const word_count = target_dialogue_text.split(/\s+/).filter(Boolean).length;
-        const comma_period_count = (target_dialogue_text.match(/[,.?!;:]/g) || []).length;
-        estimated_seconds = Math.max(1.5, Math.min(28, Math.round(((word_count / 2.3) + (comma_period_count * 0.3) + 0.5) * 10) / 10));
-      }
+      const estimated_seconds = compute_speech_duration_seconds({
+        target_dialogue_text,
+        explicit_generation_seconds: segment_render_block.gen_seconds
+      });
 
       if (comfyui_workflow_nodes_payload["3"]) {
         comfyui_workflow_nodes_payload["3"].inputs.task = "Zero-Shot TTS (Voice Clone)";
@@ -1023,10 +1026,19 @@ async function execute_sequential_generation_queue(getMainWindow) {
     } else if (active_workflow_type === "auk_instruct_tts" || active_workflow_type === "auk_instruct") {
       save_node_id_string = "4";
 
+      const raw_auk_design_instruction = cell_override_mapping.designPrompt ||
+        global_character_mapping.designPrompt ||
+        generated_qwen3_style_prompt_string ||
+        global_character_mapping.voiceProfile ||
+        global_character_mapping.traits ||
+        "A natural, clear, and warm speaking voice";
+
+      const auk_design_secondary_instruction = format_natural_auk_voice_description(raw_auk_design_instruction);
+
       if (comfyui_workflow_nodes_payload["2"]) {
         comfyui_workflow_nodes_payload["2"].inputs.task = "Instruct TTS (Description)";
         comfyui_workflow_nodes_payload["2"].inputs.primary = phonetically_conditioned_dialogue_text;
-        comfyui_workflow_nodes_payload["2"].inputs.secondary = generated_qwen3_style_prompt_string || global_character_mapping.traits || "A natural, clear, and warm speaking voice";
+        comfyui_workflow_nodes_payload["2"].inputs.secondary = auk_design_secondary_instruction;
         comfyui_workflow_nodes_payload["2"].inputs.seed = active_seed_value;
         comfyui_workflow_nodes_payload["2"].inputs.duration_mode = "Auto Estimate (TTS Recommended)";
       }
@@ -1624,5 +1636,6 @@ module.exports = {
   compute_adaptive_poll_interval_ms,
   persist_queue_state_to_disk,
   load_persisted_queue_state,
-  apply_audio_pacing_padding
+  apply_audio_pacing_padding,
+  format_natural_auk_voice_description
 };

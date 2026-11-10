@@ -1,4 +1,25 @@
 // =========================================================================
+// MODULAR PURE FUNCTIONAL DEPENDENCY RESOLUTION
+// =========================================================================
+// WHAT: Resolves modular pure functional sub-modules from browser window or Node/Jest CommonJS.
+// WHY: Decouples pure domain math (undo history, triage heuristics, cell quote splitting) from imperative DOM code.
+const _editor_undo_module = typeof window !== 'undefined' && window.EditorUndoHistory 
+  ? window.EditorUndoHistory 
+  : (typeof require !== 'undefined' ? (() => { try { return require('./modules/editor_undo_history'); } catch (e) { return {}; } })() : {});
+
+const _editor_triage_module = typeof window !== 'undefined' && window.EditorTriagePure 
+  ? window.EditorTriagePure 
+  : (typeof require !== 'undefined' ? (() => { try { return require('./modules/editor_triage_pure'); } catch (e) { return {}; } })() : {});
+
+const _editor_cell_splitting_module = typeof window !== 'undefined' && window.EditorCellSplitting 
+  ? window.EditorCellSplitting 
+  : (typeof require !== 'undefined' ? (() => { try { return require('./modules/editor_cell_splitting'); } catch (e) { try { return require('../renderer/js/modules/editor_cell_splitting'); } catch (err) { return {}; } } })() : {});
+
+const _editor_card_templates_module = typeof window !== 'undefined' && window.EditorCardTemplates 
+  ? window.EditorCardTemplates 
+  : (typeof require !== 'undefined' ? (() => { try { return require('./modules/editor_card_templates'); } catch (e) { try { return require('../renderer/js/modules/editor_card_templates'); } catch (err) { return {}; } } })() : {});
+
+// =========================================================================
 // QUEUE STATUS REGISTRIES - SURVIVES DOM REBUILDS
 // =========================================================================
 
@@ -101,154 +122,46 @@ function build_single_screenplay_card_element(segment_index_counter, active_scri
     individual_script_segment_card_element.classList.add("active_inspected_card");
   }
 
-  individual_script_segment_card_element.addEventListener("click", (click_evt) => {
-    if (!click_evt.target.closest("button, select, textarea, span.inline_qwen_input")) {
-      select_and_inspect_segment(segment_index_counter);
-    }
+  // WHAT: Activates this screenplay card, synchronizes the Line Inspector, and highlights the raw text in Column 1.
+  // WHY: Any click on any part of the card (textarea, speaker select, action buttons, emotion tags,
+  //      or card padding) must activate this card and align the raw source book text directly with it.
+  individual_script_segment_card_element.addEventListener("click", (click_event) => {
+    const is_interactive_control = !!(click_event.target && click_event.target.closest("button, select, textarea, input, audio, .diff_pill_btn, .inline_qwen_input"));
+    select_and_inspect_segment(segment_index_counter, { should_focus_raw_textarea: !is_interactive_control });
   });
 
-  const is_custom_override_enabled_on_card = active_script_segment_item.workflowOverride && 
-    active_script_segment_item.workflowOverride.workflowType && 
-    active_script_segment_item.workflowOverride.workflowType !== "inherit";
-
-  const override_button_text = is_custom_override_enabled_on_card ? "⚙️ Override Active" : "⚙️ Override";
-  const override_button_class = is_custom_override_enabled_on_card
-    ? "btn-override-active"
-    : "btn-override-default";
+  individual_script_segment_card_element.addEventListener("focusin", (focus_event) => {
+    if (active_inspected_segment_index !== segment_index_counter) {
+      const is_interactive_control = !!(focus_event.target && focus_event.target.closest("button, select, textarea, input, audio, .diff_pill_btn, .inline_qwen_input"));
+      select_and_inspect_segment(segment_index_counter, { should_focus_raw_textarea: !is_interactive_control });
+    }
+  });
 
   const character_select_options_html = get_cached_speaker_select_options_html(
     list_of_known_character_names,
     active_script_segment_item.speaker
   );
 
-  let take_select_options_html = "";
-  if (active_script_segment_item.audioVersions && active_script_segment_item.audioVersions.length > 0) {
-    take_select_options_html += `<select class="take_select_pill" onchange="handle_card_take_change_event(${segment_index_counter}, this.value, false)" title="Switch active audio take">`;
-    for (let version_counter = 0; version_counter < active_script_segment_item.audioVersions.length; version_counter++) {
-      const take_version_item = active_script_segment_item.audioVersions[version_counter];
-      const selected_attribute_flag = take_version_item.isActive ? "selected" : "";
-      take_select_options_html += `<option value="${take_version_item.take}" ${selected_attribute_flag}>Take ${take_version_item.take}</option>`;
-    }
-    take_select_options_html += `</select>`;
+  const format_card_inner_html_function = (_editor_card_templates_module && _editor_card_templates_module.format_screenplay_card_inner_html) ||
+    (typeof window !== "undefined" && window.EditorCardTemplates && window.EditorCardTemplates.format_screenplay_card_inner_html);
+
+  // WHAT: Resolve active queue registry status for this screenplay card before rendering.
+  // WHY: Enables pre-rendered status indicators directly in HTML markup, eliminating post-render DOM queries.
+  const card_registry_entry = renderer_card_queue_status_registry[segment_index_counter];
+  const effective_card_status = (card_registry_entry && card_registry_entry.status) ||
+    (active_script_segment_item.audioPath ? "completed" : "idle");
+  const effective_card_message = (card_registry_entry && card_registry_entry.message) || "";
+
+  if (typeof format_card_inner_html_function === "function") {
+    individual_script_segment_card_element.innerHTML = format_card_inner_html_function({
+      segment_index_counter,
+      active_script_segment_item,
+      character_select_options_html,
+      voice_mapping_dictionary: (active_loaded_project_state_object && active_loaded_project_state_object.voiceMapping) || {},
+      card_synthesis_status: effective_card_status,
+      card_synthesis_message: effective_card_message
+    });
   }
-
-  const character_mapping_details_for_active_speaker = (active_loaded_project_state_object.voiceMapping && active_loaded_project_state_object.voiceMapping[active_script_segment_item.speaker]) || {};
-
-  const active_qwen_style_configuration_object = active_script_segment_item.qwen_style || {
-    age_range: character_mapping_details_for_active_speaker.age || "Adult",
-    gender: character_mapping_details_for_active_speaker.gender || "Unknown",
-    pitch: "medium",
-    vocal_texture: character_mapping_details_for_active_speaker.traits || "smooth and authoritative",
-    pacing: "normal",
-    cadence: "steady cadence",
-    acting_persona: "natural narrator",
-    vocal_technique: "steady rhythm",
-    rich_emotion: active_script_segment_item.direction || "calm delivery"
-  };
-
-  const create_qwen_input = (value, placeholder, property_key) => {
-    const safe_value = (value || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    return `<span class="inline_qwen_input" contenteditable="true" data-placeholder="${placeholder}" title="Edit ${placeholder}" oninput="handle_card_qwen_style_modification_event(${segment_index_counter}, '${property_key}', this.textContent)" onkeydown="if(event.key === 'Enter') { event.preventDefault(); this.blur(); }">${safe_value}</span>`;
-  };
-
-  const is_tech_book = active_loaded_project_state_object.voiceMapping && Object.keys(active_loaded_project_state_object.voiceMapping).length === 1 && active_loaded_project_state_object.voiceMapping["Narrator"];
-
-  individual_script_segment_card_element.innerHTML = `
-    <div class="screenplay_card_meta_header">
-      <div class="d-flex align-items-center gap-8">
-        <span class="text-11 text-muted font-mono" title="Line Number">Line ${segment_index_counter}</span>
-        <select class="speaker_select_pill" onchange="handle_card_speaker_modification_event(${segment_index_counter}, this.value)" title="Assign character voice to this line">
-          ${character_select_options_html}
-        </select>
-        <button class="focus_anchor_btn" title="Focus and sync raw text & columns" onclick="highlight_synchronize_active_segment(${segment_index_counter}, false)">
-          <svg viewBox="0 0 24 24" width="10" height="10"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/></svg>
-          Focus
-        </button>
-        <button class="focus_anchor_btn ${override_button_class}" title="Configure Qwen workflow overrides" onclick="open_cell_workflow_config_modal(${segment_index_counter}, false)">
-          ${override_button_text}
-        </button>
-      </div>
-      <div class="d-flex align-items-center gap-6">
-        ${active_script_segment_item.is_user_locked ? `
-          <span class="user_locked_badge" title="Speaker assignment locked by user (Protected Ground Truth)">🔒 Locked</span>
-        ` : ''}
-        ${active_script_segment_item.unmarked ? `
-          <span class="unmarked_span_badge" title="Extracted via Stage 2A Literary Boundary Detection (Unmarked Dialogue)">📖 Unmarked</span>
-        ` : ''}
-        ${(active_script_segment_item.engine === 'laya') && active_script_segment_item.confidence ? `
-          <span class="laya_confidence_badge ${active_script_segment_item.is_ambiguous ? 'low_confidence' : ''}" title="Laya Decision Confidence: ${(active_script_segment_item.confidence * 100).toFixed(0)}%">
-            ⚡ ${(active_script_segment_item.confidence * 100).toFixed(0)}%
-          </span>
-        ` : ''}
-        ${active_script_segment_item.is_flagged ? `
-          <span class="badge radius-3 p-1-4 text-10 cursor-pointer" onclick="toggle_segment_flag(${segment_index_counter})" title="Flagged for director review (Press F to toggle)" style="background: rgba(214,121,62,0.25); color: #ff9d66; border: 1px solid rgba(214,121,62,0.45);">🚩 Flagged</span>
-        ` : ''}
-        <span class="card_type_badge ${is_tech_book ? 'd-none' : ''}" title="Segment category: dialogue, narrative exposition, or parenthetical direction">${active_script_segment_item.type}</span>
-      </div>
-    </div>
-
-    ${active_script_segment_item.proposed_diff ? `
-      <div class="attribution_diff_pill" id="attribution_diff_pill_${segment_index_counter}">
-        <span class="diff_pill_label">⚡ Diff: <span class="diff_speaker_old">${active_script_segment_item.proposed_diff.previous_speaker}</span> ➔ <span class="diff_speaker_new">${active_script_segment_item.proposed_diff.proposed_speaker}</span> <span class="diff_confidence_pct">(${Math.round((active_script_segment_item.proposed_diff.confidence || 0.85) * 100)}%)</span></span>
-        <div class="diff_pill_buttons_group">
-          <button class="diff_pill_btn diff_accept_btn" onclick="accept_attribution_diff(${segment_index_counter})" title="Accept proposed speaker (${active_script_segment_item.proposed_diff.proposed_speaker})">✓ Accept</button>
-          <button class="diff_pill_btn diff_dismiss_btn" onclick="dismiss_attribution_diff(${segment_index_counter})" title="Keep current speaker (${active_script_segment_item.proposed_diff.previous_speaker})">✕ Keep ${active_script_segment_item.proposed_diff.previous_speaker}</button>
-        </div>
-      </div>
-    ` : ''}
-
-    <textarea class="screenplay_text_input" onchange="handle_card_text_modification_event(${segment_index_counter}, this.value)" rows="2">${active_script_segment_item.text}</textarea>
-
-    <div class="performance_direction_row">
-      <div class="qwen_section_row">
-        <span class="qwen_label_prefix">[Voice Quality]:</span>
-        <span>${create_qwen_input(active_qwen_style_configuration_object.age_range, 'Age Range', 'age_range')} ${create_qwen_input(active_qwen_style_configuration_object.gender, 'Gender', 'gender')} with a ${create_qwen_input(active_qwen_style_configuration_object.pitch, 'Pitch', 'pitch')} pitch and a ${create_qwen_input(active_qwen_style_configuration_object.vocal_texture, 'Texture', 'vocal_texture')} texture.</span>
-      </div>
-      <div class="qwen_section_row">
-        <span class="qwen_label_prefix">[Prosody]:</span>
-        <span>${create_qwen_input(active_qwen_style_configuration_object.pacing, 'Pacing', 'pacing')} delivery, featuring ${create_qwen_input(active_qwen_style_configuration_object.cadence, 'Cadence', 'cadence')} speech.</span>
-      </div>
-      <div class="qwen_section_row">
-        <span class="qwen_label_prefix">[Style]:</span>
-        <span>${create_qwen_input(active_qwen_style_configuration_object.acting_persona, 'Persona', 'acting_persona')}. Emphasize ${create_qwen_input(active_qwen_style_configuration_object.vocal_technique, 'Specific technique', 'vocal_technique')}.</span>
-      </div>
-      <div class="qwen_section_row">
-        <span class="qwen_label_prefix">[Emotion]:</span>
-        <span>${create_qwen_input(active_qwen_style_configuration_object.rich_emotion, 'Primary emotional state', 'rich_emotion')}.</span>
-      </div>
-    </div>
-
-    <div class="screenplay_card_actions_bar">
-      <div class="synthesis_status_indicator">
-        <div class="status_dot" id="synthesis_light_dot_${segment_index_counter}"></div>
-        <span id="synthesis_status_label_text_${segment_index_counter}" class="text-green font-semibold">Idle</span>
-      </div>
-      
-      <div class="card_operational_buttons">
-        ${take_select_options_html}
-        ${active_script_segment_item.audioVersions && active_script_segment_item.audioVersions.length > 0 ? `
-          <button class="card_operation_btn btn_edit_take text-purple border-purple-glow" title="AuK Audio Editing Suite (Whisper, Denoise, Pitch, Speed, Emotion)" onclick="open_auk_edit_tools_modal(${segment_index_counter}, false)">
-            <span class="text-12">🪄</span>
-          </button>
-          <button class="card_operation_btn btn_delete_take text-coral border-coral-glow" title="Delete active take" onclick="trigger_delete_active_take(${segment_index_counter}, false)">
-            <svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path><line x1="10" y1="11" x2="10" y2="17"></line><line x1="14" y1="11" x2="14" y2="17"></line></svg>
-          </button>
-        ` : ''}
-        <button class="card_operation_btn ${active_script_segment_item.is_flagged ? 'text-coral' : 'text-muted'}" title="Flag line for review (Press F)" onclick="toggle_segment_flag(${segment_index_counter})">
-          <span>🚩</span>
-        </button>
-        <button class="card_operation_btn text-muted" title="Split line into two segments" onclick="trigger_split_segment_prompt(${segment_index_counter})">
-          <span>✂️</span>
-        </button>
-        <button class="card_operation_btn btn_regenerate" title="Synthesize this line" onclick="trigger_single_line_speech_synthesis(${segment_index_counter})">
-          <svg viewBox="0 0 24 24"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
-        </button>
-        <button class="card_operation_btn btn_play_audio" title="Play synthesized audio clip" id="btn_play_clip_element_${segment_index_counter}" onclick="play_individual_line_clip(${segment_index_counter})">
-          <svg viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-        </button>
-      </div>
-    </div>
-  `;
 
   return individual_script_segment_card_element;
 }
@@ -293,6 +206,49 @@ function update_single_screenplay_card_in_view(segment_index_counter, is_directo
   }
 }
 
+// WHAT: Pure function to remove consecutive identical narrator segments while preserving audio versions and user locks.
+// WHY: Protects screenplay continuity against duplicate narration pushes caused by edge-case regex parsers or multiple attribution passes.
+function deduplicate_consecutive_identical_narrator_segments(script_segments_input_array) {
+  if (!Array.isArray(script_segments_input_array) || script_segments_input_array.length < 2) {
+    return script_segments_input_array || [];
+  }
+
+  const deduplicated_script_segments_list = [];
+  for (let segment_iteration_index = 0; segment_iteration_index < script_segments_input_array.length; segment_iteration_index++) {
+    const current_segment_item = script_segments_input_array[segment_iteration_index];
+    const next_segment_item = script_segments_input_array[segment_iteration_index + 1];
+
+    if (
+      next_segment_item &&
+      current_segment_item &&
+      current_segment_item.type === "narrator" &&
+      next_segment_item.type === "narrator" &&
+      current_segment_item.text &&
+      next_segment_item.text &&
+      current_segment_item.text.trim() === next_segment_item.text.trim()
+    ) {
+      // Merge audio takes and user locks from the redundant duplicate into the preserved segment
+      const merged_preservation_segment = {
+        ...current_segment_item,
+        audioPath: current_segment_item.audioPath || next_segment_item.audioPath || null,
+        audioVersions: (current_segment_item.audioVersions && current_segment_item.audioVersions.length > 0)
+          ? current_segment_item.audioVersions
+          : (next_segment_item.audioVersions || []),
+        is_user_locked: !!(current_segment_item.is_user_locked || next_segment_item.is_user_locked)
+      };
+      deduplicated_script_segments_list.push(merged_preservation_segment);
+      segment_iteration_index++; // Advance past the duplicate
+    } else {
+      deduplicated_script_segments_list.push(current_segment_item);
+    }
+  }
+
+  return deduplicated_script_segments_list.map((single_segment_record, target_segment_index) => ({
+    ...single_segment_record,
+    index_position: target_segment_index
+  }));
+}
+
 // WHAT: Populates the right script editor panel with interactive blocks representing each line.
 // WHY: Renders a screenplay script containing speakers, editable texts, acting directions, and audio playback nodes.
 function populate_screenplay_cards_in_editor_view() {
@@ -303,7 +259,30 @@ function populate_screenplay_cards_in_editor_view() {
   if (!screenplay_cards_wrapper_element) {
     return;
   }
+
+  // WHAT: Delegated card click listener on screenplay wrapper container.
+  // WHY: Ensures any click anywhere inside any screenplay card activates that line, syncs Line Inspector, and highlights raw text.
+  if (!screenplay_cards_wrapper_element.dataset.hasCardActivationDelegation) {
+    screenplay_cards_wrapper_element.dataset.hasCardActivationDelegation = "true";
+    screenplay_cards_wrapper_element.addEventListener("click", (click_event) => {
+      const clicked_card = click_event.target.closest(".screenplay_item_card");
+      if (clicked_card && clicked_card.id && clicked_card.id.startsWith("screenplay_card_node_")) {
+        const card_index = parseInt(clicked_card.id.replace("screenplay_card_node_", ""), 10);
+        if (!isNaN(card_index)) {
+          const is_interactive_control = !!(click_event.target && click_event.target.closest("button, select, textarea, input, audio, .diff_pill_btn, .inline_qwen_input"));
+          select_and_inspect_segment(card_index, { should_focus_raw_textarea: !is_interactive_control });
+        }
+      }
+    });
+  }
+
   screenplay_cards_wrapper_element.innerHTML = "";
+
+  if (active_loaded_project_state_object && Array.isArray(active_loaded_project_state_object.scriptSegments)) {
+    active_loaded_project_state_object.scriptSegments = deduplicate_consecutive_identical_narrator_segments(
+      active_loaded_project_state_object.scriptSegments
+    );
+  }
 
   if (!active_loaded_project_state_object || !active_loaded_project_state_object.scriptSegments || active_loaded_project_state_object.scriptSegments.length === 0) {
     // WHAT: Displaying helpful action prompt.
@@ -361,19 +340,9 @@ function populate_screenplay_cards_in_editor_view() {
     screenplay_cards_fragment.appendChild(individual_script_segment_card_element);
   }
 
-  // WHAT: Single atomic DOM insertion for all cards.
+  // WHAT: Single atomic DOM insertion for all cards with pre-rendered status indicators.
+  // WHY: Eliminates 1000+ secondary DOM getElementById lookups and layout passes.
   screenplay_cards_wrapper_element.appendChild(screenplay_cards_fragment);
-
-  // WHAT: Applying queue status lights across all rendered cards.
-  for (let idx = 0; idx < active_loaded_project_state_object.scriptSegments.length; idx++) {
-    const active_item = active_loaded_project_state_object.scriptSegments[idx];
-    const registry_entry = renderer_card_queue_status_registry[idx];
-    if (registry_entry && registry_entry.status) {
-      update_individual_card_synthesis_status_lights(idx, registry_entry.status, registry_entry.message);
-    } else {
-      update_individual_card_synthesis_status_lights(idx, active_item.audioPath ? "completed" : "idle");
-    }
-  }
 
   // WHAT: Automatically refresh Line Studio Inspector (Column 3) for the currently active card.
   // WHY: Keeps inspector telemetry, waveforms, subtext, and pacing synced with active screenplay state.
@@ -1890,7 +1859,12 @@ window.escape_regex_characters_for_literal_match = escape_regex_characters_for_l
 // WHAT: Resolves the character indices of segments in a target list inside the raw book text, ignoring spacing differences.
 // WHY: Generalizes spacing-resilient regex-based searching so we can map both classic screenplay lists and directorial intent lists to the raw manuscript.
 function locate_generic_segment_ranges_in_raw_text(segments_array_list) {
-  const raw_source_text_content = document.getElementById("raw_source_book_textarea_editor").value;
+  const raw_source_element = document.getElementById("raw_source_book_textarea_editor");
+  const raw_source_text_content = raw_source_element ? raw_source_element.value : "";
+  
+  if (!raw_source_text_content || !Array.isArray(segments_array_list)) {
+    return (segments_array_list || []).map(() => ({ start: -1, end: -1 }));
+  }
   
   let current_search_index_pointer = 0;
   const segment_character_ranges_array = [];
@@ -2215,7 +2189,91 @@ function escape_html_entities(str) {
     .replace(/'/g, "&#039;");
 }
 
-function select_and_inspect_segment(index) {
+// WHAT: Synchronously locates, highlights, and vertical-centers the raw book text matching a screenplay line.
+// WHY: Gives the director instant two-way visual tracking between structured screenplay cards and raw manuscript prose.
+function scroll_and_highlight_raw_manuscript_line(segment_index, synchronization_options = {}) {
+  const raw_source_textarea_element = document.getElementById("raw_source_book_textarea_editor");
+  if (!raw_source_textarea_element || !active_loaded_project_state_object) {
+    return;
+  }
+
+  const script_segments_list = active_loaded_project_state_object.scriptSegments || [];
+  if (segment_index < 0 || segment_index >= script_segments_list.length) {
+    return;
+  }
+
+  const target_segment_record = script_segments_list[segment_index];
+  if (!target_segment_record || !target_segment_record.text) {
+    return;
+  }
+
+  const character_ranges = locate_generic_segment_ranges_in_raw_text(script_segments_list);
+  const target_character_range = character_ranges[segment_index];
+
+  if (!target_character_range || target_character_range.start === -1 || target_character_range.end === -1) {
+    return;
+  }
+
+  const should_focus_raw_textarea = synchronization_options.should_focus_raw_textarea !== false;
+
+  // WHAT: Shift keyboard focus to manuscript textarea to illuminate the Chromium selection highlight.
+  // WHY: Chromium suppresses visual selection styling in textareas unless the textarea holds active focus.
+  if (should_focus_raw_textarea) {
+    const currently_focused_element = document.activeElement;
+    const is_user_typing_in_card_input = currently_focused_element && (
+      currently_focused_element.classList.contains("screenplay_text_input") ||
+      currently_focused_element.tagName === "INPUT" ||
+      currently_focused_element.tagName === "SELECT" ||
+      currently_focused_element.isContentEditable
+    );
+
+    if (!is_user_typing_in_card_input) {
+      raw_source_textarea_element.focus({ preventScroll: true });
+    }
+  }
+
+  // WHAT: Set selection boundary to isolate the matching line in the raw text.
+  raw_source_textarea_element.setSelectionRange(target_character_range.start, target_character_range.end);
+
+  // WHAT: Calculate exact vertical scroll offset using a high-precision measurement mirror.
+  // WHY: Text wrapped across multiple visual lines cannot be accurately measured with split('\n').
+  //      A mirror div matching the textarea's width and font computes pixel-perfect scroll offsets.
+  let measurement_mirror_element = document.getElementById("raw_text_scroll_mirror_div");
+  if (!measurement_mirror_element) {
+    measurement_mirror_element = document.createElement("div");
+    measurement_mirror_element.id = "raw_text_scroll_mirror_div";
+    measurement_mirror_element.style.position = "absolute";
+    measurement_mirror_element.style.top = "-99999px";
+    measurement_mirror_element.style.left = "-99999px";
+    measurement_mirror_element.style.visibility = "hidden";
+    measurement_mirror_element.style.whiteSpace = "pre-wrap";
+    measurement_mirror_element.style.wordBreak = "break-word";
+    measurement_mirror_element.style.overflowWrap = "break-word";
+    document.body.appendChild(measurement_mirror_element);
+  }
+
+  const textarea_computed_style = window.getComputedStyle(raw_source_textarea_element);
+  measurement_mirror_element.style.width = textarea_computed_style.width;
+  measurement_mirror_element.style.fontFamily = textarea_computed_style.fontFamily;
+  measurement_mirror_element.style.fontSize = textarea_computed_style.fontSize;
+  measurement_mirror_element.style.lineHeight = textarea_computed_style.lineHeight;
+  measurement_mirror_element.style.padding = textarea_computed_style.padding;
+  measurement_mirror_element.style.boxSizing = textarea_computed_style.boxSizing;
+
+  const text_before_selected_segment = raw_source_textarea_element.value.substring(0, target_character_range.start);
+  measurement_mirror_element.textContent = text_before_selected_segment;
+
+  const pixel_offset_to_segment_top = measurement_mirror_element.scrollHeight;
+  const viewport_half_height = raw_source_textarea_element.clientHeight / 2;
+  const target_scroll_top_position = Math.max(0, pixel_offset_to_segment_top - viewport_half_height);
+
+  raw_source_textarea_element.scrollTo({
+    top: target_scroll_top_position,
+    behavior: "smooth"
+  });
+}
+
+function select_and_inspect_segment(index, options = {}) {
   if (!active_loaded_project_state_object || !active_loaded_project_state_object.scriptSegments) return;
   const segments = active_loaded_project_state_object.scriptSegments;
   if (index < 0 || index >= segments.length) return;
@@ -2224,7 +2282,8 @@ function select_and_inspect_segment(index) {
 
   // Update visual outline on screenplay cards in Column 2
   document.querySelectorAll(".screenplay_item_card").forEach((card, idx) => {
-    if (idx === index) {
+    const is_target_card = card.id === `screenplay_card_node_${index}` || (!card.id && idx === index);
+    if (is_target_card) {
       card.classList.add("active_inspected_card");
     } else {
       card.classList.remove("active_inspected_card");
@@ -2239,6 +2298,10 @@ function select_and_inspect_segment(index) {
   }
 
   render_line_inspector_view(index);
+
+  // WHAT: Automatically highlight and scroll to the matching sentence inside the RAW SOURCE BOOK SEGMENT.
+  // WHY: Connects the selected screenplay line directly to its location in the raw manuscript text.
+  scroll_and_highlight_raw_manuscript_line(index, options);
 }
 
 function generate_simulated_waveform_html(take_number, energy) {
@@ -2380,6 +2443,7 @@ function render_line_inspector_view(line_index) {
           <div class="d-flex justify-content-end gap-6 text-10">
             <button class="cyber_btn btn_secondary p-2-6 text-10" onclick="play_specific_card_take(${valid_index}, ${take_number})" title="Audition this take">▶ Audition</button>
             ${!is_master ? `<button class="cyber_btn p-2-6 text-10 text-green" onclick="handle_card_take_change_event(${valid_index}, ${take_number}, false)" title="Set as master audio take">★ Set Master</button>` : ''}
+            <button class="cyber_btn btn_secondary p-2-6 text-10 text-gold" onclick="handle_normalize_single_take(${valid_index}, ${take_number})" title="Standardize audio loudness to -19 LUFS">🎚️ Level</button>
             <button class="cyber_btn btn_secondary p-2-6 text-10 text-purple" onclick="open_auk_edit_tools_modal(${valid_index}, false, ${take_number})" title="AuK Audio Editing Suite">🪄 Edit</button>
             <button class="cyber_btn btn_secondary p-2-6 text-10 text-coral" onclick="trigger_delete_specific_take(${valid_index}, ${take_number})" title="Delete take">🗑</button>
           </div>
@@ -2697,6 +2761,89 @@ async function handle_validate_take_with_whistle(card_index, take_number) {
   }
 }
 
+// WHAT: Normalizes an individual audio take to -19 LUFS broadcast standard.
+// WHY: Balances volume on this specific take if it was generated too quietly or too loudly.
+async function handle_normalize_single_take(card_index, take_number) {
+  if (!active_loaded_project_state_object || !active_loaded_project_state_object.scriptSegments) return;
+  const segment = active_loaded_project_state_object.scriptSegments[card_index];
+  if (!segment || !segment.audioVersions) return;
+
+  const target_take = segment.audioVersions.find(t => t.take === take_number);
+  if (!target_take) return;
+
+  const audio_file_path = target_take.filePath || target_take.audioPath;
+  if (!audio_file_path) {
+    alert("Audio file path not found for this take.");
+    return;
+  }
+
+  try {
+    if (typeof window !== "undefined" && window.audiobook_api && window.audiobook_api.normalize_single_take) {
+      const result = await window.audiobook_api.normalize_single_take({
+        file_path: audio_file_path,
+        target_lufs: -19
+      });
+
+      if (result && result.success) {
+        alert(`✓ Take ${take_number} audio level standardized to -19 LUFS.`);
+        render_line_inspector_view(card_index);
+      } else {
+        alert(`Normalization error: ${result?.error || "Unknown error"}`);
+      }
+    } else {
+      alert("Audio normalization API is unavailable in this environment.");
+    }
+  } catch (error) {
+    console.error("Single take normalization failed:", error);
+    alert(`Failed to level take: ${error.message}`);
+  }
+}
+
+// WHAT: Batch normalizes all audio takes in the project workspace to -19 LUFS.
+// WHY: Balances volume levels across characters and lines so dialogue volume is consistent and comfortable.
+async function trigger_batch_normalize_all_takes(target_lufs = -19) {
+  if (!active_loaded_project_state_object || !active_selected_workspace_directory_path) {
+    alert("Please open an audiobook project first.");
+    return;
+  }
+
+  const project_name = active_loaded_project_state_object.projectName;
+  const btn = document.getElementById("btn_batch_normalize_audio");
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = `<span>⏳ Leveling Audio...</span>`;
+  }
+
+  try {
+    if (typeof window !== "undefined" && window.audiobook_api && window.audiobook_api.normalize_all_project_takes) {
+      const result = await window.audiobook_api.normalize_all_project_takes({
+        workspace_directory_path: active_selected_workspace_directory_path,
+        project_name: project_name,
+        target_lufs: target_lufs
+      });
+
+      if (result && result.success) {
+        alert(`✓ Loudness Normalization Complete!\n\nStandardized ${result.normalizedCount} audio takes to ${target_lufs} LUFS.\nAudio levels are now uniform across all character voices and narrator lines.`);
+        if (typeof active_inspected_segment_index === "number") {
+          render_line_inspector_view(active_inspected_segment_index);
+        }
+      } else {
+        alert(`Normalization failed: ${result?.error || "Unknown error"}`);
+      }
+    } else {
+      alert("Audio normalization API is unavailable in this environment.");
+    }
+  } catch (error) {
+    console.error("Batch normalize error:", error);
+    alert(`Failed to normalize audio takes: ${error.message}`);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = `🎚️ Level Audio (-19 LUFS)`;
+    }
+  }
+}
+
 // WHAT: Opens the detailed Whistle STT validation modal report.
 // WHY: Provides word-level diff tokens, missing words, hallucinated insertions,
 //      and engine telemetry (TTFT, decode TPS) with strict 90% threshold comparison.
@@ -2770,6 +2917,20 @@ function open_whistle_validation_details_modal(card_index, take_number) {
           <div class="text-11 text-muted">Strict Pass Benchmark: <strong class="text-white">≥ 90.0%</strong></div>
         </div>
       </div>
+
+      ${(validation.has_repetitions || (Array.isArray(validation.repetitions) && validation.repetitions.length > 0)) ? `
+        <div class="p-12 radius-8 mb-16" style="background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.45);">
+          <div class="text-12 font-bold mb-4 d-flex align-items-center gap-6" style="color: #fbbf24;">
+            <span>⚠️ Word Repetition / Line Restart Detected</span>
+          </div>
+          <div class="text-11 text-slate-300">
+            ${validation.repetitions.map(rep_item => `<div>• <strong class="text-white">${escape_html_entities(rep_item.detail || rep_item.phrase)}</strong></div>`).join("")}
+          </div>
+          <div class="text-10 text-muted mt-4">
+            The TTS synthesis model repeated words or restarted the clause. Consider re-rolling this line with a new random seed.
+          </div>
+        </div>
+      ` : ""}
 
       <div class="mb-16">
         <div class="text-12 font-bold mb-6 text-cyan d-flex justify-content-between">
@@ -2964,6 +3125,10 @@ function populate_directorial_cards_in_editor_view() {
     }
   }
 
+  // WHAT: Using a DocumentFragment to batch directorial card insertions in a single atomic reflow.
+  // WHY: Eliminates layout thrashing and avoids per-card DOM mutations.
+  const directorial_cards_fragment = document.createDocumentFragment();
+
   for (let segment_index_counter = 0; segment_index_counter < active_loaded_project_state_object.directorialSegments.length; segment_index_counter++) {
     const active_script_segment_item = active_loaded_project_state_object.directorialSegments[segment_index_counter];
     active_script_segment_item.index_position = segment_index_counter;
@@ -3004,6 +3169,35 @@ function populate_directorial_cards_in_editor_view() {
         take_select_options_html += `<option value="${take_version_item.take}" ${selected_attribute_flag}>Take ${take_version_item.take}</option>`;
       }
       take_select_options_html += `</select>`;
+    }
+
+    // WHAT: Pre-render directorial status indicators directly into the markup.
+    // WHY: Eliminates getElementById queries and DOM manipulation across hundreds of cards.
+    const directorial_registry_entry_for_current_card = renderer_directorial_card_queue_status_registry[segment_index_counter];
+    const effective_directorial_status = (directorial_registry_entry_for_current_card && directorial_registry_entry_for_current_card.status) ||
+      (active_script_segment_item.audioPath ? "completed" : "idle");
+    const custom_directorial_message = (directorial_registry_entry_for_current_card && directorial_registry_entry_for_current_card.message) || "";
+
+    let directorial_dot_class = "status_dot";
+    let directorial_status_label = "Idle";
+    let directorial_status_style = "color: #E0EFF1; font-weight: 500;";
+    let directorial_play_button_style = "display: none;";
+
+    if (effective_directorial_status === "completed") {
+      directorial_dot_class = "status_dot state_completed";
+      directorial_status_label = "Synthesized";
+      directorial_status_style = "color: #4ade80; font-weight: 600;";
+      directorial_play_button_style = "display: flex;";
+    } else if (effective_directorial_status === "processing") {
+      directorial_dot_class = "status_dot state_processing";
+      directorial_status_label = custom_directorial_message || "Synthesizing...";
+      directorial_status_style = "color: var(--accent-cyber-gold); font-weight: 600;";
+      directorial_play_button_style = "display: none;";
+    } else if (effective_directorial_status === "failed") {
+      directorial_dot_class = "status_dot state_failed";
+      directorial_status_label = custom_directorial_message || "Failed";
+      directorial_status_style = "color: var(--accent-coral-red); font-weight: 600;";
+      directorial_play_button_style = "display: none;";
     }
 
     individual_directorial_card_element.innerHTML = `
@@ -3066,8 +3260,8 @@ function populate_directorial_cards_in_editor_view() {
 
       <div class="screenplay_card_actions_bar">
         <div class="synthesis_status_indicator">
-          <div class="status_dot" id="directorial_synthesis_light_dot_${segment_index_counter}"></div>
-          <span id="directorial_synthesis_status_label_text_${segment_index_counter}" class="text-green font-semibold">Idle</span>
+          <div class="${directorial_dot_class}" id="directorial_synthesis_light_dot_${segment_index_counter}"></div>
+          <span id="directorial_synthesis_status_label_text_${segment_index_counter}" style="${directorial_status_style}">${directorial_status_label}</span>
         </div>
         
         <div class="card_operational_buttons">
@@ -3083,29 +3277,18 @@ function populate_directorial_cards_in_editor_view() {
           <button class="card_operation_btn btn_regenerate" title="Synthesize directorial line" onclick="trigger_single_directorial_line_speech_synthesis(${segment_index_counter})">
             <svg viewBox="0 0 24 24"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
           </button>
-          <button class="card_operation_btn btn_play_audio" title="Play synthesized clip" id="btn_play_directorial_clip_${segment_index_counter}" onclick="play_individual_directorial_line_clip(${segment_index_counter})">
+          <button class="card_operation_btn btn_play_audio" style="${directorial_play_button_style}" title="Play synthesized clip" id="btn_play_directorial_clip_${segment_index_counter}" onclick="play_individual_directorial_line_clip(${segment_index_counter})">
             <svg viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"/></svg>
           </button>
         </div>
       </div>
     `;
 
-    directorial_cards_wrapper_element.appendChild(individual_directorial_card_element);
-
-    // WHAT: Checking the directorial queue status registry for any surviving status from before this DOM rebuild.
-    // WHY: If a directorial card was set to "queued" or "processing" before another card triggered a full
-    //      re-render, the registry preserves that status. Without this, cards revert to idle/completed.
-    const directorial_registry_entry_for_current_card = renderer_directorial_card_queue_status_registry[segment_index_counter];
-    if (directorial_registry_entry_for_current_card && directorial_registry_entry_for_current_card.status) {
-      update_individual_directorial_card_synthesis_status_lights(
-        segment_index_counter,
-        directorial_registry_entry_for_current_card.status,
-        directorial_registry_entry_for_current_card.message
-      );
-    } else {
-      update_individual_directorial_card_synthesis_status_lights(segment_index_counter, active_script_segment_item.audioPath ? "completed" : "idle");
-    }
+    directorial_cards_fragment.appendChild(individual_directorial_card_element);
   }
+
+  // WHAT: Single atomic DOM insertion for all directorial cards with pre-rendered status indicators.
+  directorial_cards_wrapper_element.appendChild(directorial_cards_fragment);
 }
 
 // =========================================================================
@@ -3634,42 +3817,14 @@ async function execute_cell_split_at_quote_action() {
   const source_segment = segment_list[current_index];
 
   if (!source_segment) return;
-  // WHAT: Normalizing smart quotes to standard straight quotes before splitting.
-  // WHY: Books commonly use typographic curly quotes which would prevent the regex from matching.
-  const normalized_source_text = (source_segment.text || "")
-    .replace(/[\u201C\u201D]/g, '"')
-    .replace(/[\u2018\u2019]/g, "'");
+  // WHAT: Delegating pure quotation splitting to modular pure function.
+  const new_split_cards = _editor_cell_splitting_module.split_segment_at_quote_boundaries
+    ? _editor_cell_splitting_module.split_segment_at_quote_boundaries(source_segment)
+    : null;
 
-  // WHAT: Deterministically splitting the cell by all quotation mark boundaries.
-  // WHY: Instantly separates complex multi-quote lines (e.g., Narrator -> Quote -> Narrator -> Quote) into distinct cards without relying on AI.
-  const quote_delimited_parts = normalized_source_text.split(/("[^"]*")/g).filter(p => p.trim() !== "");
-
-  if (quote_delimited_parts.length <= 1) {
-    // WHAT: Alerting the user if no distinct split boundaries were found.
+  if (!new_split_cards || new_split_cards.length <= 1) {
     alert('Quick Split failed.\n\nNo quotation boundaries were found. Ensure your dialogue is wrapped in quotes.');
     return;
-  }
-
-  // WHAT: Creating a new list of segmented cards.
-  const new_split_cards = [];
-
-  for (let quote_delimited_part_index = 0; quote_delimited_part_index < quote_delimited_parts.length; quote_delimited_part_index++) {
-    const raw_text_part = quote_delimited_parts[quote_delimited_part_index].trim();
-    if (!raw_text_part) continue;
-
-    // Detect if this specific part is wrapped in quotes
-    const is_dialogue_block = raw_text_part.startsWith('"') && raw_text_part.endsWith('"');
-    
-    // Construct the new card structure
-    new_split_cards.push({
-      index_position: 0, // Re-mapped during rendering
-      type: is_dialogue_block ? "dialogue" : "narrator",
-      speaker: is_dialogue_block ? (source_segment.speaker || "Unknown") : "Narrator",
-      text: is_dialogue_block ? raw_text_part.replace(/^"|"$/g, '').trim() : raw_text_part,
-      direction: source_segment.direction || (is_dialogue_block ? "steady delivery" : "neutral attribution tone"),
-      audioPath: null,
-      audioVersions: []
-    });
   }
 
   // WHAT: Replacing the original source segment with the new array of split cards.
@@ -4567,6 +4722,9 @@ function handle_fountain_modal_backdrop_click(click_event) {
 // SCRIPT UNDO / REDO HISTORY STACK
 // =========================================================================
 
+let script_undo_history_state = _editor_undo_module.create_initial_undo_history_state
+  ? _editor_undo_module.create_initial_undo_history_state()
+  : { past: [], future: [] };
 let script_undo_history_stack = [];
 let script_redo_history_stack = [];
 const MAX_UNDO_STACK_SIZE = 40;
@@ -4575,6 +4733,16 @@ const MAX_UNDO_STACK_SIZE = 40;
 // WHY: Gives the user instantaneous undo/redo recovery for accidental edits or attribution mistakes.
 function push_undo_history_snapshot(action_label = "Script Edit") {
   if (!active_loaded_project_state_object || !active_loaded_project_state_object.scriptSegments) return;
+  if (_editor_undo_module.transition_script_undo_history) {
+    script_undo_history_state = _editor_undo_module.transition_script_undo_history(script_undo_history_state, {
+      type: "PUSH_SNAPSHOT",
+      label: action_label,
+      snapshot: active_loaded_project_state_object.scriptSegments
+    });
+    script_undo_history_stack = [...script_undo_history_state.past];
+    script_redo_history_stack = [...script_undo_history_state.future];
+    return;
+  }
   script_undo_history_stack.push({
     label: action_label,
     snapshot: JSON.parse(JSON.stringify(active_loaded_project_state_object.scriptSegments))
@@ -4586,7 +4754,23 @@ function push_undo_history_snapshot(action_label = "Script Edit") {
 }
 
 function undo_last_script_change() {
-  if (script_undo_history_stack.length === 0 || !active_loaded_project_state_object) return;
+  if (!active_loaded_project_state_object) return;
+  if (_editor_undo_module.transition_script_undo_history && script_undo_history_state.past.length > 0) {
+    const next_history = _editor_undo_module.transition_script_undo_history(script_undo_history_state, {
+      type: "UNDO",
+      current_snapshot: active_loaded_project_state_object.scriptSegments
+    });
+    if (next_history.restored_snapshot) {
+      script_undo_history_state = next_history;
+      script_undo_history_stack = [...script_undo_history_state.past];
+      script_redo_history_stack = [...script_undo_history_state.future];
+      active_loaded_project_state_object.scriptSegments = next_history.restored_snapshot;
+      populate_screenplay_cards_in_editor_view();
+      trigger_project_state_disk_flush();
+    }
+    return;
+  }
+  if (script_undo_history_stack.length === 0) return;
   const previous_state = script_undo_history_stack.pop();
   script_redo_history_stack.push({
     label: previous_state.label,
@@ -4598,7 +4782,23 @@ function undo_last_script_change() {
 }
 
 function redo_last_script_change() {
-  if (script_redo_history_stack.length === 0 || !active_loaded_project_state_object) return;
+  if (!active_loaded_project_state_object) return;
+  if (_editor_undo_module.transition_script_undo_history && script_undo_history_state.future.length > 0) {
+    const next_history = _editor_undo_module.transition_script_undo_history(script_undo_history_state, {
+      type: "REDO",
+      current_snapshot: active_loaded_project_state_object.scriptSegments
+    });
+    if (next_history.restored_snapshot) {
+      script_undo_history_state = next_history;
+      script_undo_history_stack = [...script_undo_history_state.past];
+      script_redo_history_stack = [...script_undo_history_state.future];
+      active_loaded_project_state_object.scriptSegments = next_history.restored_snapshot;
+      populate_screenplay_cards_in_editor_view();
+      trigger_project_state_disk_flush();
+    }
+    return;
+  }
+  if (script_redo_history_stack.length === 0) return;
   const next_state = script_redo_history_stack.pop();
   script_undo_history_stack.push({
     label: next_state.label,
@@ -4616,6 +4816,9 @@ function redo_last_script_change() {
 // WHAT: Evaluates whether a screenplay line needs director attention.
 // WHY: Highlights low-confidence attributions (<0.70), unknown speakers, or manual review flags.
 function is_segment_doubtful(segment) {
+  if (_editor_triage_module.is_segment_doubtful) {
+    return _editor_triage_module.is_segment_doubtful(segment);
+  }
   if (!segment) return false;
   if (segment.is_flagged) return true;
   if (typeof segment.confidence === "number" && segment.confidence < 0.70) return true;
@@ -4628,7 +4831,9 @@ function update_triage_doubt_counter() {
   const counter_label = document.getElementById("label_triage_doubt_counter");
   if (!counter_label || !active_loaded_project_state_object || !active_loaded_project_state_object.scriptSegments) return;
   const segments = active_loaded_project_state_object.scriptSegments;
-  const count = segments.filter(is_segment_doubtful).length;
+  const count = _editor_triage_module.count_doubtful_segments 
+    ? _editor_triage_module.count_doubtful_segments(segments) 
+    : segments.filter(is_segment_doubtful).length;
   counter_label.textContent = count > 0 ? `${count} Doubt${count > 1 ? 's' : ''}` : "0 Doubts";
 }
 
@@ -4642,11 +4847,15 @@ function jump_to_next_uncertain_line(step = 1) {
   const current_idx = active_inspected_segment_index >= 0 ? active_inspected_segment_index : 0;
   let target_index = -1;
 
-  for (let offset = 1; offset <= segments.length; offset++) {
-    const candidate_index = (current_idx + (offset * step) + segments.length * 10) % segments.length;
-    if (is_segment_doubtful(segments[candidate_index])) {
-      target_index = candidate_index;
-      break;
+  if (_editor_triage_module.find_next_doubtful_segment_index) {
+    target_index = _editor_triage_module.find_next_doubtful_segment_index(segments, current_idx, step);
+  } else {
+    for (let offset = 1; offset <= segments.length; offset++) {
+      const candidate_index = (current_idx + (offset * step) + segments.length * 10) % segments.length;
+      if (is_segment_doubtful(segments[candidate_index])) {
+        target_index = candidate_index;
+        break;
+      }
     }
   }
 
@@ -4693,9 +4902,13 @@ function render_screenplay_confidence_minimap() {
     const pip = document.createElement("div");
     pip.className = "minimap_pip";
 
-    if (is_segment_doubtful(seg)) {
+    const tier = _editor_triage_module.classify_segment_confidence_tier
+      ? _editor_triage_module.classify_segment_confidence_tier(seg)
+      : (is_segment_doubtful(seg) ? 'red' : (typeof seg.confidence === "number" && seg.confidence < 0.85 ? 'yellow' : 'green'));
+
+    if (tier === 'red') {
       pip.classList.add("minimap_pip_red");
-    } else if (typeof seg.confidence === "number" && seg.confidence < 0.85) {
+    } else if (tier === 'yellow') {
       pip.classList.add("minimap_pip_yellow");
     } else {
       pip.classList.add("minimap_pip_green");

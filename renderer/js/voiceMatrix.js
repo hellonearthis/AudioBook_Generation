@@ -1,3 +1,37 @@
+let accent_tuning_service_module = null;
+if (typeof require !== "undefined") {
+  try {
+    accent_tuning_service_module = require("../../services/accent_tuning_service");
+  } catch (e1) {
+    try {
+      accent_tuning_service_module = require("../services/accent_tuning_service");
+    } catch (e2) {}
+  }
+}
+
+// WHAT: Resolves pure functional Voice Matrix helpers from modular script or CommonJS.
+let _voice_matrix_helpers = (typeof window !== "undefined" && window.VoiceMatrixPureHelpers) || {};
+if (typeof require !== "undefined" && (!_voice_matrix_helpers || !_voice_matrix_helpers.format_character_timbre_card_inner_html)) {
+  try {
+    _voice_matrix_helpers = require("./modules/voice_matrix_pure_helpers");
+  } catch (error_relative_path) {
+    try {
+      _voice_matrix_helpers = require("./renderer/js/modules/voice_matrix_pure_helpers");
+    } catch (error_root_path) {
+      try {
+        _voice_matrix_helpers = require("../renderer/js/modules/voice_matrix_pure_helpers");
+      } catch (error_test_path) {}
+    }
+  }
+}
+
+const resolve_accent_tuning_builder = () => (typeof window !== "undefined" && window.build_accent_tuned_voice_profile) ||
+  (accent_tuning_service_module && accent_tuning_service_module.build_accent_tuned_voice_profile);
+const resolve_accent_detector = () => (typeof window !== "undefined" && window.detect_accent_from_text) ||
+  (accent_tuning_service_module && accent_tuning_service_module.detect_accent_from_text);
+const resolve_accent_stripper = () => (typeof window !== "undefined" && window.strip_accent_leads_and_characteristics) ||
+  (accent_tuning_service_module && accent_tuning_service_module.strip_accent_leads_and_characteristics);
+
 // =========================================================================
 // CAST METADATA FORMATTING UTILITIES
 // =========================================================================
@@ -214,6 +248,110 @@ function format_safe_audio_playback_url(raw_audio_file_path) {
 }
 
 // =========================================================================
+// CHARACTER TIMELINE COLOR ASSIGNMENT UTILITIES
+// =========================================================================
+
+// WHAT: High-contrast curated palette optimized for audio drama track lanes.
+// WHY: Visually distinct hues with calibrated luminance (50-65%) and saturation (70-90%)
+//      guarantee instant speaker recognition and high readability on dark DAW timelines.
+const DISTINCT_TIMELINE_PALETTE = Object.freeze([
+  "#38bdf8", // Sky Blue
+  "#f43f5e", // Rose Red
+  "#a855f7", // Violet / Purple
+  "#10b981", // Emerald Green
+  "#f59e0b", // Amber / Warm Orange
+  "#06b6d4", // Cyan
+  "#ec4899", // Pink
+  "#84cc16", // Lime Green
+  "#eab308", // Golden Yellow
+  "#6366f1", // Indigo
+  "#14b8a6", // Teal
+  "#f97316", // Coral Orange
+  "#d946ef", // Fuchsia
+  "#0ea5e9", // Vivid Cerulean
+  "#22c55e", // Bright Green
+  "#fb7185", // Salmon Coral
+  "#8b5cf6", // Lavender
+  "#2dd4bf", // Aquamarine
+  "#fbbf24", // Sunburst Gold
+  "#c084fc", // Orchid
+  "#e11d48", // Crimson
+  "#4f46e5", // Electric Indigo
+  "#059669", // Mint Pine
+  "#d97706", // Burnt Sienna
+  "#0284c7", // Cobalt
+  "#be123c", // Ruby
+  "#7c3aed", // Deep Violet
+  "#047857"  // Jade
+]);
+
+// WHAT: Converts HSL color values to a standardized 6-digit hexadecimal color string.
+// WHY: Provides deterministic color generation for dynamic timeline lanes when the cast exceeds curated palette.
+function hsl_to_hex_color(hue_degrees, saturation_percent, lightness_percent) {
+  const s = saturation_percent / 100;
+  const l = lightness_percent / 100;
+  const c = (1 - Math.abs(2 * l - 1)) * s;
+  const x = c * (1 - Math.abs(((hue_degrees / 60) % 2) - 1));
+  const m = l - c / 2;
+  let r = 0, g = 0, b = 0;
+
+  if (hue_degrees >= 0 && hue_degrees < 60) {
+    r = c; g = x; b = 0;
+  } else if (hue_degrees >= 60 && hue_degrees < 120) {
+    r = x; g = c; b = 0;
+  } else if (hue_degrees >= 120 && hue_degrees < 180) {
+    r = 0; g = c; b = x;
+  } else if (hue_degrees >= 180 && hue_degrees < 240) {
+    r = 0; g = x; b = c;
+  } else if (hue_degrees >= 240 && hue_degrees < 300) {
+    r = x; g = 0; b = c;
+  } else {
+    r = c; g = 0; b = x;
+  }
+
+  const to_hex = (channel) => Math.round((channel + m) * 255).toString(16).padStart(2, "0");
+  return `#${to_hex(r)}${to_hex(g)}${to_hex(b)}`;
+}
+
+// WHAT: Determines a guaranteed unique timeline color for a newly discovered or unassigned character.
+// WHY: Prevents color collisions on the multi-track timeline so every character has an unambiguous clip block color.
+function assign_unique_character_timeline_color(voice_mapping_matrix, character_name_key) {
+  const existing_characters = voice_mapping_matrix ? Object.keys(voice_mapping_matrix) : [];
+  const used_colors = new Set();
+
+  for (let idx = 0; idx < existing_characters.length; idx++) {
+    const char_key = existing_characters[idx];
+    if (char_key !== character_name_key) {
+      const char_profile = voice_mapping_matrix[char_key];
+      if (char_profile && char_profile.colorCode && typeof char_profile.colorCode === "string") {
+        used_colors.add(char_profile.colorCode.toLowerCase());
+      }
+    }
+  }
+
+  // Pass 1: Select the first unused color from the curated high-contrast palette
+  for (let pal_idx = 0; pal_idx < DISTINCT_TIMELINE_PALETTE.length; pal_idx++) {
+    const candidate_color = DISTINCT_TIMELINE_PALETTE[pal_idx].toLowerCase();
+    if (!used_colors.has(candidate_color)) {
+      return DISTINCT_TIMELINE_PALETTE[pal_idx];
+    }
+  }
+
+  // Pass 2: Golden Ratio Hue distribution fallback for large casts (28+ characters)
+  const golden_ratio_conjugate = 0.618033988749895;
+  const seed_index = existing_characters.length;
+  for (let attempt = 0; attempt < 36; attempt++) {
+    const hue = Math.round(((seed_index + attempt * golden_ratio_conjugate) % 1) * 360);
+    const hex_color = hsl_to_hex_color(hue, 75, 58).toLowerCase();
+    if (!used_colors.has(hex_color)) {
+      return hex_color;
+    }
+  }
+
+  return "#38bdf8";
+}
+
+// =========================================================================
 // CAST PROFILE CARD BUILDER
 // =========================================================================
 
@@ -221,6 +359,9 @@ function format_safe_audio_playback_url(raw_audio_file_path) {
 // WHY: Allows the user to cast voice profiles, specify gender/age tags, and select seed parameters.
 function populate_voice_matrix_configuration_cards() {
   const cards_grid_wrapper_element = document.getElementById("voice_matrix_cards_grid");
+  if (!cards_grid_wrapper_element) {
+    return;
+  }
   cards_grid_wrapper_element.innerHTML = "";
 
   if (!active_loaded_project_state_object || !active_loaded_project_state_object.voiceMapping) {
@@ -244,11 +385,23 @@ function populate_voice_matrix_configuration_cards() {
     return;
   }
 
+  // WHAT: Using a DocumentFragment to batch voice matrix cards in a single atomic DOM insertion.
+  // WHY: Eliminates layout thrashing and reflow across character cards.
+  const voice_matrix_cards_fragment = document.createDocumentFragment();
+
   // WHAT: Iterating through mapped characters.
   // WHY: Renders a control dashboard for each specific persona.
   for (let cast_index = 0; cast_index < list_of_cast_names.length; cast_index++) {
     const character_name_string = list_of_cast_names[cast_index];
     const character_timbre_details = active_loaded_project_state_object.voiceMapping[character_name_string];
+
+    // WHAT: Ensure character always has a unique timeline color.
+    if (!character_timbre_details.colorCode) {
+      character_timbre_details.colorCode = assign_unique_character_timeline_color(
+        active_loaded_project_state_object.voiceMapping,
+        character_name_string
+      );
+    }
 
     const character_timbre_card_element = document.createElement("div");
     character_timbre_card_element.className = "character_timbre_card";
@@ -268,14 +421,29 @@ function populate_voice_matrix_configuration_cards() {
     const human_readable_personality_traits_string = format_general_metadata_field_to_string(
       character_timbre_details.personalityTraits || character_timbre_details.traits || ""
     );
-    const human_readable_personal_motto_string = format_general_metadata_field_to_string(
-      character_timbre_details.personalMotto || ""
+    const human_readable_directorial_notes_string = format_general_metadata_field_to_string(
+      character_timbre_details.directorialNotes || character_timbre_details.notes || ""
     );
 
-    // WHAT: Checking if the character is in AuK Voice Clone mode or standard Qwen3 Seed mode.
-    // WHY: Allows the creator to flip this part of the card between Qwen3 seed testing and AuK reference audio cloning.
+    // WHAT: Checking if the character is in AuK Voice Clone mode or AuK Voice Design mode.
+    // WHY: Pure AuK architecture: sculpt a new voice with Instruct-TTS or zero-shot clone an audio recording.
+    // Also sanitizes legacy/corrupted testPhrase and anchorPhrase values from previous runs.
+    if (character_timbre_details.testPhrase && character_timbre_details.testPhrase.includes("singing a remarkably clear tune")) {
+      character_timbre_details.testPhrase = character_timbre_details.testPhrase.replace(
+        /singing a remarkably clear tune\s+(singing a remarkably clear and articulate melody)/g,
+        "$1"
+      );
+    }
+    if (character_timbre_details.anchorPhrase && character_timbre_details.anchorPhrase.includes("singing a remarkably clear tune")) {
+      character_timbre_details.anchorPhrase = character_timbre_details.anchorPhrase.replace(
+        /singing a remarkably clear tune\s+(singing a remarkably clear and articulate melody)/g,
+        "$1"
+      );
+    }
+
     const is_auk_clone_mode = character_timbre_details.synthesisMode === "auk_clone" ||
       character_timbre_details.workflowType === "auk_voice_clone";
+    const is_auk_design_mode = !is_auk_clone_mode;
 
     const reference_audio_file_path = character_timbre_details.referenceAudioPath ||
       character_timbre_details.anchorFilePath ||
@@ -298,6 +466,20 @@ function populate_voice_matrix_configuration_cards() {
     const is_narrator_profile = (character_name_string === "Narrator");
     const is_locked = character_timbre_details.isLocked === true;
     
+    // WHAT: Resolving the character entity type (Human, Machine, AI, Alien, Creature, Narrator) decoupled from voice timbre.
+    // WHY: Characters like Culture drones or ship minds are machines, but may speak with a masculine, feminine, or asexual voice.
+    const character_entity_type = character_timbre_details.characterType ||
+      (character_timbre_details.gender === "Machine" ? "Machine" :
+      (character_name_string === "Narrator" ? "Narrator" :
+      (((character_timbre_details.identityBackground || "").toLowerCase().includes("drone") || (character_timbre_details.identityBackground || "").toLowerCase().includes("machine")) ? "Machine" :
+      (((character_timbre_details.identityBackground || "").toLowerCase().includes("mind") || (character_timbre_details.identityBackground || "").toLowerCase().includes("ship")) ? "AI" : "Human"))));
+
+    const entity_badge_icon = character_entity_type === 'Machine' ? '🤖' :
+      (character_entity_type === 'AI' ? '🧠' :
+      (character_entity_type === 'Alien' ? '👽' :
+      (character_entity_type === 'Creature' ? '🐾' :
+      (character_entity_type === 'Narrator' ? '📖' : '👤'))));
+
     // WHAT: Header buttons container with dynamic lock icon and delete button.
     // WHY: Groups the utility actions on the right side of the card header.
     const header_buttons_html = `
@@ -331,11 +513,11 @@ function populate_voice_matrix_configuration_cards() {
           test_audio_players_html += `
             <div class="d-flex flex-column p-8 border-radius-4 gap-6 mb-8" style="background: rgba(0,0,0,0.2);">
               <div class="d-flex align-items-center justify-content-between w-100">
-                <span class="text-10 text-muted" style="text-transform: capitalize; font-weight: 500;">${emotion} take (${is_auk_clone_mode ? 'AuK Clone' : 'Qwen3 Design'})</span>
+                <span class="text-10 text-muted" style="text-transform: capitalize; font-weight: 500;">${emotion} take (${is_auk_clone_mode ? 'AuK Clone' : 'AuK Voice Design'})</span>
                 <span id="test_status_${emotion}_${character_name_string}" class="d-none text-10 text-gold"></span>
               </div>
               <audio id="test_player_${emotion}_${character_name_string}" src="${src_url}" controls preload="metadata" class="w-100 d-block" style="height: 24px;"></audio>
-              <button id="test_lock_btn_${emotion}_${character_name_string}" class="cyber_btn ${is_take_locked ? 'btn_secondary border-gold-glow text-gold font-semibold' : 'btn_secondary'} text-10 p-4-8 mt-2 w-100" onclick="promote_test_take_to_anchor('${character_name_string.replace(/'/g, "\\'")}', '${emotion}')" title="${is_take_locked ? "This voice take is currently locked in as the character's active master anchor. Click to re-lock or re-export." : "Saves this take as the Character Anchor and exports it directly to ComfyUI for future generations."}">
+              <button id="test_lock_btn_${emotion}_${character_name_string}" class="cyber_btn ${is_take_locked ? 'btn_secondary border-gold-glow text-gold font-semibold' : 'btn_secondary'} text-10 p-4-8 mt-2 w-100" onclick="promote_test_take_to_anchor('${character_name_string.replace(/'/g, "\\'")}', '${emotion}')" title="${is_take_locked ? "This voice take is currently locked in as the character's active master anchor. Click to re-lock." : "Saves this take as the Character Anchor for future AuK dialogue synthesis."}">
                 ${is_take_locked ? '🔒 Voice Locked In (Active Anchor)' : '⭐ Lock in character'}
               </button>
             </div>
@@ -344,190 +526,40 @@ function populate_voice_matrix_configuration_cards() {
       });
     }
 
-    // WHAT: Compiling HTML card layout.
-    // WHY: Provides fields for gender details, voice profile inputs, voice selection, and seed randomizers.
-    //      The collapsible panel now mirrors the Qwen3-TTS DesignVoice character card schema.
-    character_timbre_card_element.innerHTML = `
-      <div class="character_card_identity_header">
-        <div class="character_avatar_emblem">${character_name_string.charAt(0).toUpperCase()}</div>
-        <div class="character_identity_details">
-          <h3>${character_name_string}</h3>
-          <span>Synthesizer Cast Profile</span>
-        </div>
-        ${header_buttons_html}
-      </div>
+    // WHAT: Delegate card inner HTML compilation to pure helper module.
+    // WHY: Keeps voiceMatrix.js focused on event coordination and enables zero-reflow fragment batching.
+    const format_card_inner_html_function = _voice_matrix_helpers.format_character_timbre_card_inner_html ||
+      (typeof window !== "undefined" && window.VoiceMatrixPureHelpers && window.VoiceMatrixPureHelpers.format_character_timbre_card_inner_html);
 
-      <div class="character_implicit_metadata_badges">
-        <span class="character_meta_badge text-purple border-purple-glow">${character_timbre_details.gender || 'Unknown'}</span>
-        <span class="character_meta_badge">${character_timbre_details.age || 'Adult'}</span>
-        ${is_auk_clone_mode && has_reference_audio ? `<span class="character_meta_badge text-neon-blue border-cyan-glow">AuK Voice Clone</span>` : ""}
-        ${character_timbre_details.savedVoiceFilename ? `<span class="character_meta_badge text-gold border-gold-glow" style="word-break: break-all;">${character_timbre_details.savedVoiceFilename}</span>` : ""}
-        ${character_timbre_details.anchorFilePath ? `<span class="character_meta_badge text-gold border-gold-glow" title="Master voice anchor locked in">🔒 Anchor Locked</span>` : ""}
-      </div>
+    if (typeof format_card_inner_html_function === "function") {
+      character_timbre_card_element.innerHTML = format_card_inner_html_function({
+        character_name_string,
+        character_timbre_details,
+        is_auk_clone_mode,
+        is_auk_design_mode,
+        has_reference_audio,
+        reference_audio_file_path,
+        reference_audio_filename,
+        reference_audio_extension,
+        reference_audio_src_url,
+        is_narrator_profile,
+        is_locked,
+        character_entity_type,
+        entity_badge_icon,
+        human_readable_voice_profile_string,
+        human_readable_identity_background_string,
+        human_readable_physical_appearance_string,
+        human_readable_personality_traits_string,
+        human_readable_directorial_notes_string,
+        test_audio_players_html
+      });
+    }
 
-      <!-- Voice Design Character Card properties -->
-      <div class="d-flex flex-column gap-10 mt-15 pt-10 border-top-glass">
-        <h4 class="font-display text-11 font-semibold text-gold" style="margin: 0;">🎭 VOICE DESIGN CHARACTER CARD</h4>
-        
-        <div class="d-flex gap-10">
-          <div class="form_input_group mb-0 flex-1">
-            <label class="form_input_label text-10 text-muted mb-4">Gender</label>
-            <select class="form_text_field w-100 text-11 bg-input-glass" style="height: 34px; padding: 4px 8px;" onchange="modify_character_gender('${character_name_string.replace(/'/g, "\\'")}', this.value)" title="Character gender identity">
-              <option value="Male" ${character_timbre_details.gender === 'Male' ? 'selected' : ''}>Male</option>
-              <option value="Female" ${character_timbre_details.gender === 'Female' ? 'selected' : ''}>Female</option>
-              <option value="Narrator" ${character_timbre_details.gender === 'Narrator' ? 'selected' : ''}>Narrator</option>
-              <option value="Unknown" ${(!character_timbre_details.gender || character_timbre_details.gender === 'Unknown') ? 'selected' : ''}>Unknown</option>
-            </select>
-          </div>
-
-          <div class="form_input_group mb-0 flex-1">
-            <label class="form_input_label text-10 text-muted mb-4">Age Category</label>
-            <select class="form_text_field w-100 text-11 bg-input-glass" style="height: 34px; padding: 4px 8px;" onchange="modify_character_age('${character_name_string.replace(/'/g, "\\'")}', this.value)" title="Character age category">
-              <option value="Child" ${character_timbre_details.age === 'Child' ? 'selected' : ''}>Child</option>
-              <option value="Teenager" ${character_timbre_details.age === 'Teenager' ? 'selected' : ''}>Teenager</option>
-              <option value="Young Adult" ${character_timbre_details.age === 'Young Adult' ? 'selected' : ''}>Young Adult</option>
-              <option value="Adult" ${(!character_timbre_details.age || character_timbre_details.age === 'Adult') ? 'selected' : ''}>Adult</option>
-              <option value="Middle-Aged" ${character_timbre_details.age === 'Middle-Aged' ? 'selected' : ''}>Middle-Aged</option>
-              <option value="Elderly" ${character_timbre_details.age === 'Elderly' ? 'selected' : ''}>Elderly</option>
-            </select>
-          </div>
-
-          <div class="form_input_group mb-0 flex-1">
-            <label class="form_input_label text-10 text-muted mb-4">Voice Engine</label>
-            <select class="form_text_field w-100 text-11 bg-input-glass" style="height: 34px; padding: 4px 8px;" onchange="modify_character_workflow_type('${character_name_string.replace(/'/g, "\\'")}', this.value)" title="TTS voice generation engine workflow">
-              <option value="custom" ${(!character_timbre_details.workflowType || character_timbre_details.workflowType === 'custom') ? 'selected' : ''}>Qwen3 Preset</option>
-              <option value="auk_voice_clone" ${character_timbre_details.workflowType === 'auk_voice_clone' ? 'selected' : ''}>🧬 AuK Voice Clone (Ref Audio)</option>
-              <option value="auk_instruct_tts" ${character_timbre_details.workflowType === 'auk_instruct_tts' ? 'selected' : ''}>🎙️ AuK Instruct-TTS</option>
-              <option value="design" ${character_timbre_details.workflowType === 'design' ? 'selected' : ''}>🎨 Qwen3 VoiceDesign</option>
-            </select>
-          </div>
-        </div>
-        
-        <div class="form_input_group mb-0">
-          <label class="form_input_label text-10 text-muted mb-4">Voice Profile</label>
-          <textarea class="form_text_field w-100 text-11 line-height-1-4 resize-vertical bg-input-glass" rows="3" placeholder="Detailed physical voice description, pitch, resonance, and delivery register..." onchange="modify_character_voice_profile_text('${character_name_string}', this.value)">${human_readable_voice_profile_string}</textarea>
-        </div>
-
-        <div class="form_input_group mb-0">
-          <label class="form_input_label text-10 text-muted mb-4">Identity & Background</label>
-          <textarea class="form_text_field w-100 text-11 line-height-1-4 resize-vertical bg-input-glass" rows="3" placeholder="Professional standing, age context, life experience, cultural gravity..." onchange="modify_character_identity_background('${character_name_string}', this.value)">${human_readable_identity_background_string}</textarea>
-        </div>
-
-        <div class="form_input_group mb-0">
-          <label class="form_input_label text-10 text-muted mb-4">Physical Appearance</label>
-          <textarea class="form_text_field w-100 text-11 line-height-1-4 resize-vertical bg-input-glass" rows="3" placeholder="Stature, attire, facial expressions, physical presence..." onchange="modify_character_physical_appearance('${character_name_string}', this.value)">${human_readable_physical_appearance_string}</textarea>
-        </div>
-
-        <div class="form_input_group mb-0">
-          <label class="form_input_label text-10 text-muted mb-4">Personality Traits</label>
-          <textarea class="form_text_field w-100 text-11 line-height-1-4 resize-vertical bg-input-glass" rows="3" placeholder="Core conviction, psychological disposition, surface vs internal nature..." onchange="modify_character_personality_traits('${character_name_string}', this.value)">${human_readable_personality_traits_string}</textarea>
-        </div>
-
-        <div class="form_input_group mb-0">
-          <label class="form_input_label text-10 text-muted mb-4">Personal Motto</label>
-          <textarea class="form_text_field w-100 text-11 line-height-1-4 resize-vertical bg-input-glass" rows="2" placeholder="A defining quote or life philosophy..." onchange="modify_character_personal_motto('${character_name_string}', this.value)">${human_readable_personal_motto_string}</textarea>
-        </div>
-
-        <div class="form_input_group mb-0 mt-10">
-          <label class="form_input_label">Character Timeline Color</label>
-          <div class="d-flex gap-10 align-items-center">
-            <input type="color" value="${character_timbre_details.colorCode || '#485F86'}" class="voice-color-picker" onchange="modify_character_color_code('${character_name_string.replace(/'/g, "\\'")}', this.value)" title="Pick custom timeline block color for this character">
-            <span class="text-11 text-muted">Identifies character clips in the Post-Production Audio Editor</span>
-          </div>
-        </div>
-
-        ${character_timbre_details.anchorFilePath ? `
-          <div class="form_input_group mb-0 mt-10">
-            <label class="form_input_label text-10 text-muted mb-4">ComfyUI Voice Integration</label>
-            <div class="d-flex gap-10 align-items-center">
-              <button id="save_custom_voice_btn_${character_name_string}" class="cyber_btn btn_secondary text-11 flex-grow-1" onclick="save_custom_voice_to_comfyui('${character_name_string.replace(/'/g, "\\'")}')" title="Save character vocal profile and prompt parameters to ComfyUI">💾 Save to ComfyUI</button>
-            </div>
-          </div>
-        ` : ""}
-
-        ${character_timbre_details.savedVoiceFilename ? `
-          <div class="d-flex align-items-center gap-6 p-8 border-radius-4 bg-glass-panel border-gold-glow mt-8">
-            <span class="text-gold">⭐</span>
-            <span class="text-11 text-gold flex-1">Character Anchor Bound: <strong style="word-break: break-all;">${character_timbre_details.savedVoiceFilename}</strong></span>
-            <button class="cyber_btn btn_secondary p-2-6 text-9 text-coral" onclick="trigger_character_voice_mapping_reset('${character_name_string.replace(/'/g, "\\'")}')" title="Remove voice preset assignment for this character">Remove</button>
-          </div>
-        ` : ""}
-
-        <div class="form_input_group mb-0 mt-15 pt-10 border-top-glass">
-          <div class="d-flex justify-content-between align-items-center mb-10">
-            <h4 class="font-display text-11 font-semibold text-gold" style="margin: 0;">🧪 TESTING & VOICE SYNTHESIS</h4>
-            <div class="d-flex gap-4" style="background: rgba(0,0,0,0.3); padding: 2px 4px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.08);">
-              <button type="button" class="cyber_btn ${is_auk_clone_mode ? 'btn_secondary text-muted' : 'btn_primary text-gold border-gold-glow'} text-10 p-2-6" onclick="set_character_synthesis_mode('${character_name_string.replace(/'/g, "\\'")}', 'seed')" title="Switch to Qwen3 Voice Design with random/fixed Seed">
-                🎲 Seed (Qwen3)
-              </button>
-              <button type="button" class="cyber_btn ${is_auk_clone_mode ? 'btn_primary text-gold border-gold-glow' : 'btn_secondary text-muted'} text-10 p-2-6" onclick="set_character_synthesis_mode('${character_name_string.replace(/'/g, "\\'")}', 'auk_clone')" title="Flip to AuK Voice Clone using loaded audio file">
-                🎙️ AuK Clone (Audio)
-              </button>
-            </div>
-          </div>
-          
-          ${is_auk_clone_mode ? `
-            <div class="form_input_group mb-10 d-flex flex-column gap-6 p-8 border-radius-4" style="background: rgba(0, 200, 255, 0.05); border: 1px dashed rgba(0, 200, 255, 0.35);">
-              ${has_reference_audio ? `
-                <div class="d-flex align-items-center justify-content-between gap-8">
-                  <span class="text-11 text-gold font-semibold text-truncate" title="${reference_audio_file_path}">🎙️ ${reference_audio_filename}</span>
-                  <div class="d-flex gap-4">
-                    <button type="button" class="cyber_btn btn_secondary text-10 p-2-6" onclick="trigger_character_reference_audio_load('${character_name_string.replace(/'/g, "\\'")}')" title="Choose a different audio file">📂 Replace</button>
-                    <button type="button" class="cyber_btn btn_secondary text-10 p-2-6 text-coral" onclick="trigger_character_reference_audio_remove('${character_name_string.replace(/'/g, "\\'")}')" title="Remove reference audio">✕ Clear</button>
-                  </div>
-                </div>
-                <audio controls src="${reference_audio_src_url}" class="w-100 mt-4 mb-2" style="height: 24px;"></audio>
-                <div class="d-flex align-items-center justify-content-between">
-                  <span class="text-9 text-neon-blue">✨ AuK Zero-Shot Voice Clone active</span>
-                  <span class="text-9 text-muted">${reference_audio_extension} Source</span>
-                </div>
-              ` : `
-                <div class="d-flex flex-column align-items-center justify-content-center gap-6 p-4 text-center">
-                  <span class="text-11 text-muted">No voice recording loaded for AuK clone</span>
-                  <button type="button" class="cyber_btn btn_primary text-11 p-6-12 border-cyan-glow" onclick="trigger_character_reference_audio_load('${character_name_string.replace(/'/g, "\\'")}')" title="Open file browser to select reference voice recording">
-                    📂 Load Voice Audio File (.wav, .mp3, .flac)
-                  </button>
-                  <span class="text-9 text-muted">AuK ComfyUI workflow will clone this vocal identity into test phrases and book dialogue.</span>
-                </div>
-              `}
-            </div>
-          ` : `
-            <div class="form_input_group mb-10 d-flex align-items-center gap-10 flex-wrap flex-row" style="align-content: flex-start;">
-              <input type="number" id="test_seed_${character_name_string}" value="${character_timbre_details.seed || Math.floor(Math.random() * 90000) + 10000}" class="form_text_field flex-1 text-11 bg-input-glass" onchange="modify_character_voice_synthesis_seed('${character_name_string.replace(/'/g, "\\'")}', this.value)" title="Numerical randomization seed controlling vocal timbre contours">
-              <button class="cyber_btn btn_secondary text-11 p-0 p-4-8" onclick="trigger_randomized_voice_seed_generation('${character_name_string.replace(/'/g, "\\'")}')" title="Randomize Seed">🎲</button>
-              <label class="form_input_label text-10 text-muted" style="margin: 0; white-space: nowrap;">Voice Seed</label>
-            </div>
-          `}
-          
-          <div class="form_input_group mb-10">
-            <div class="d-flex justify-content-between align-items-center mb-4">
-              <label class="form_input_label text-10 text-muted mb-0">Calibration / Anchor Phrase</label>
-              <select class="form_text_field bg-input-glass text-muted" style="width: 120px; font-size: 9px; padding: 2px;" onchange="populate_test_phrase_dropdown('${character_name_string.replace(/'/g, "\\'")}', this.value)" title="Choose a standard phonetically balanced calibration phrase">
-                <option value="">-- Load Script --</option>
-                <option value="option1" selected>1: Smooth & Resonance-Rich</option>
-                <option value="option2">2: Articulate & Crisp</option>
-                <option value="option3">3: Sibilant Specialist</option>
-                <option value="option4">4: Plosive Torture Test</option>
-                <option value="option5">5: Complex Vowel Test</option>
-              </select>
-            </div>
-            <textarea id="test_phrase_${character_name_string}" class="form_text_field w-100 text-11 line-height-1-4 resize-vertical bg-input-glass p-2-4" rows="6" onchange="modify_character_test_phrase('${character_name_string.replace(/'/g, "\\'")}', this.value)">${character_timbre_details.testPhrase || character_timbre_details.anchorPhrase || 'The direct path through the valley was covered in thick, dark moss. Young children should always evaluate their choices before jumping into unknown waters. She saw a magnificent bluejay perched high upon the smooth wooden fence, singing a remarkably clear tune that echoed softly across the quiet, frozen northern landscape.'}</textarea>
-          </div>
-          
-          <button class="cyber_btn btn_primary w-100 text-11 p-6 mb-10" onclick="trigger_character_voice_test('${character_name_string.replace(/'/g, "\\'")}')" title="${is_auk_clone_mode ? 'Generates a test clip using AuK Zero-Shot Voice Clone from the loaded reference audio.' : 'Generates a short test clip of the phrase above using the current voice profile traits.'}">
-            ${is_auk_clone_mode ? '🎙️ Generate Test Phrase (AuK Clone)' : 'Generate Test Phrase'}
-          </button>
-          
-          <div id="test_audio_container_${character_name_string}" class="d-flex flex-column gap-6">
-            ${test_audio_players_html}
-          </div>
-        </div>
-
-      </div>
-    `;
-
-    cards_grid_wrapper_element.appendChild(character_timbre_card_element);
+    voice_matrix_cards_fragment.appendChild(character_timbre_card_element);
   }
+
+  // WHAT: Single atomic DOM insertion for all character cards.
+  cards_grid_wrapper_element.appendChild(voice_matrix_cards_fragment);
 }
 
 // =========================================================================
@@ -568,10 +600,29 @@ function modify_character_voice_mapping_template(character_name_string, selected
 }
 
 // WHAT: Modifying the selected voice synthesis engine workflow for the character.
-// WHY: Allows assigning AuK Voice Clone, AuK Instruct-TTS, or Qwen3-TTS as the default engine for this character.
+// WHY: Allows assigning AuK Voice Clone or AuK Voice Design (Instruct-TTS) as the default engine for this character.
 function modify_character_workflow_type(character_name_string, selected_workflow_type_identifier) {
   if (active_loaded_project_state_object && active_loaded_project_state_object.voiceMapping[character_name_string]) {
-    active_loaded_project_state_object.voiceMapping[character_name_string].workflowType = selected_workflow_type_identifier;
+    const character_profile_object = active_loaded_project_state_object.voiceMapping[character_name_string];
+    if (selected_workflow_type_identifier === "auk_voice_clone") {
+      character_profile_object.workflowType = "auk_voice_clone";
+      character_profile_object.synthesisMode = "auk_clone";
+    } else {
+      character_profile_object.workflowType = "auk_instruct_tts";
+      character_profile_object.synthesisMode = "auk_design";
+    }
+    trigger_project_state_disk_flush();
+    populate_voice_matrix_configuration_cards();
+  }
+}
+
+// WHAT: Modifying the assigned character entity type (Human, Machine, AI, Alien, Creature, Narrator).
+// WHY: Decouples the character's narrative entity/species from their vocal register.
+//      Prevents setting a masculine/feminine voice from destroying a character's machine identity.
+function modify_character_type(character_name_string, selected_type_value) {
+  if (active_loaded_project_state_object && active_loaded_project_state_object.voiceMapping[character_name_string]) {
+    active_loaded_project_state_object.voiceMapping[character_name_string].characterType = selected_type_value;
+    recompile_character_design_prompt(character_name_string);
     trigger_project_state_disk_flush();
     populate_voice_matrix_configuration_cards();
   }
@@ -632,8 +683,8 @@ function modify_character_test_phrase(character_name_string, updated_test_phrase
   }
 }
 
-// WHAT: Flips the character's voice synthesis mode between Qwen3 Voice Design (seed) and AuK Voice Clone (audio).
-// WHY: Gives the user immediate control on the character card to either sculpt a synthetic voice or clone an audio recording.
+// WHAT: Flips the character's voice synthesis mode between AuK Voice Design and AuK Voice Clone.
+// WHY: Gives the user immediate control on the character card to sculpt with AuK Instruct-TTS or clone an audio recording.
 function set_character_synthesis_mode(character_name_string, target_mode_string) {
   if (!active_loaded_project_state_object || !active_loaded_project_state_object.voiceMapping) {
     return;
@@ -641,11 +692,12 @@ function set_character_synthesis_mode(character_name_string, target_mode_string)
   const character_profile_object = active_loaded_project_state_object.voiceMapping[character_name_string];
   if (!character_profile_object) return;
 
-  character_profile_object.synthesisMode = target_mode_string;
-  if (target_mode_string === "auk_clone") {
+  if (target_mode_string === "auk_clone" || target_mode_string === "auk_voice_clone") {
+    character_profile_object.synthesisMode = "auk_clone";
     character_profile_object.workflowType = "auk_voice_clone";
   } else {
-    character_profile_object.workflowType = "design";
+    character_profile_object.synthesisMode = "auk_design";
+    character_profile_object.workflowType = "auk_instruct_tts";
   }
 
   trigger_project_state_disk_flush();
@@ -717,8 +769,8 @@ async function trigger_character_reference_audio_load(character_name_string) {
   }
 }
 
-// WHAT: Removes the imported reference audio from a character profile and reverts to standard seed mode.
-// WHY: Allows the user to reset a character back to synthetic VoiceDesign if desired.
+// WHAT: Removes the imported reference audio from a character profile and reverts to AuK Voice Design.
+// WHY: Allows the user to reset a character back to synthetic AuK Instruct-TTS voice design.
 function trigger_character_reference_audio_remove(character_name_string) {
   if (!active_loaded_project_state_object || !active_loaded_project_state_object.voiceMapping) {
     return;
@@ -727,15 +779,15 @@ function trigger_character_reference_audio_remove(character_name_string) {
   if (!character_profile_object) return;
 
   delete character_profile_object.referenceAudioPath;
-  character_profile_object.synthesisMode = "seed";
-  character_profile_object.workflowType = "design";
+  character_profile_object.synthesisMode = "auk_design";
+  character_profile_object.workflowType = "auk_instruct_tts";
 
   trigger_project_state_disk_flush();
   populate_voice_matrix_configuration_cards();
 }
 
-// WHAT: Dispatches a test generation task to ComfyUI (either Qwen3 DesignVoice or AuK Voice Clone).
-// WHY: Allows the user to hear the exact seed/key vocal timbre or cloned audio reference before generating chapters.
+// WHAT: Dispatches a test generation task to ComfyUI (either AuK Voice Design or AuK Voice Clone).
+// WHY: Allows the user to hear the exact seed/timbre or cloned audio reference before generating chapters.
 function trigger_character_voice_test(character_name_string) {
   const seed_input = document.getElementById(`test_seed_${character_name_string}`);
   const phrase_input = document.getElementById(`test_phrase_${character_name_string}`);
@@ -743,12 +795,44 @@ function trigger_character_voice_test(character_name_string) {
   
   if (!phrase_input || !container) return;
   
-  const test_phrase = phrase_input.value || "This is a test phrase.";
+  const raw_test_phrase = phrase_input.value || "This is a test phrase.";
+  const test_phrase = raw_test_phrase.replace(
+    /singing a remarkably clear tune\s+(singing a remarkably clear and articulate melody)/g,
+    "$1"
+  );
+  if (test_phrase !== raw_test_phrase) {
+    phrase_input.value = test_phrase;
+  }
   const seed_value = seed_input ? Number(seed_input.value) : (Math.floor(Math.random() * 90000) + 10000);
   
   const character_profile_object = active_loaded_project_state_object?.voiceMapping?.[character_name_string];
-  if (character_profile_object && seed_input) {
-    character_profile_object.seed = seed_value;
+  if (character_profile_object) {
+    character_profile_object.testPhrase = test_phrase;
+    character_profile_object.anchorPhrase = test_phrase;
+    if (seed_input) {
+      character_profile_object.seed = seed_value;
+    }
+
+    // WHAT: Read live values from the card textareas to ensure changes are synced even without blur.
+    // WHY: If user typed in Voice Profile and immediately clicked "Test Phrase", onchange might not have fired.
+    const voice_profile_textarea = document.getElementById(`voice_profile_textarea_${character_name_string}`);
+    if (voice_profile_textarea) {
+      character_profile_object.voiceProfile = voice_profile_textarea.value;
+    }
+    const identity_bg_textarea = document.getElementById(`identity_background_textarea_${character_name_string}`);
+    if (identity_bg_textarea) {
+      character_profile_object.identityBackground = identity_bg_textarea.value;
+    }
+    const appearance_textarea = document.getElementById(`physical_appearance_textarea_${character_name_string}`);
+    if (appearance_textarea) {
+      character_profile_object.physicalAppearance = appearance_textarea.value;
+    }
+    const traits_textarea = document.getElementById(`personality_traits_textarea_${character_name_string}`);
+    if (traits_textarea) {
+      character_profile_object.personalityTraits = traits_textarea.value;
+    }
+
+    recompile_character_design_prompt(character_name_string);
     trigger_project_state_disk_flush();
   }
   
@@ -756,6 +840,9 @@ function trigger_character_voice_test(character_name_string) {
     character_profile_object.synthesisMode === "auk_clone" ||
     character_profile_object.workflowType === "auk_voice_clone"
   );
+
+  const active_test_workflow_type = is_auk_clone_active ? "auk_voice_clone" : "auk_instruct_tts";
+  const active_test_workflow_label = is_auk_clone_active ? "AuK Clone" : "AuK Voice Design";
 
   const resolved_reference_audio_path = character_profile_object?.referenceAudioPath ||
     character_profile_object?.anchorFilePath ||
@@ -775,7 +862,7 @@ function trigger_character_voice_test(character_name_string) {
     container.innerHTML += `
       <div class="d-flex flex-column p-8 border-radius-4 gap-6 mb-8" style="background: rgba(0,0,0,0.2);">
         <div class="d-flex align-items-center justify-content-between w-100">
-          <span class="text-10 text-muted" style="text-transform: capitalize; font-weight: 500;">${emotion} take (${is_auk_clone_active ? 'AuK Clone' : 'Qwen3 Design'})</span>
+          <span class="text-10 text-muted" style="text-transform: capitalize; font-weight: 500;">${emotion} take (${active_test_workflow_label})</span>
           <span id="test_status_${emotion}_${character_name_string}" class="text-10 text-gold">Queued...</span>
         </div>
         <audio id="test_player_${emotion}_${character_name_string}" controls preload="metadata" class="w-100 d-none" style="height: 24px;"></audio>
@@ -791,7 +878,10 @@ function trigger_character_voice_test(character_name_string) {
       direction: emotion, // This feeds into Qwen's emotion processing
       workflowOverride: {
         seed: seed_value,
-        workflowType: is_auk_clone_active ? "auk_voice_clone" : "design",
+        workflowType: active_test_workflow_type,
+        accent: character_profile_object?.accent,
+        accentStrength: character_profile_object?.accentStrength,
+        designPrompt: character_profile_object?.designPrompt,
         referenceAudioPath: is_auk_clone_active ? resolved_reference_audio_path : undefined
       }
     };
@@ -1002,12 +1092,100 @@ function modify_character_color_code(character_name_string, updated_color_code) 
   }
 }
 
+// WHAT: Updates the character's target regional accent or dialect key.
+// WHY: Calibrates acoustic token weighting in Qwen3-TTS and AuK synthesis models.
+function modify_character_accent(character_name_string, selected_accent_key) {
+  if (active_loaded_project_state_object && active_loaded_project_state_object.voiceMapping[character_name_string]) {
+    active_loaded_project_state_object.voiceMapping[character_name_string].accent = selected_accent_key;
+    const strip_util = resolve_accent_stripper();
+    if (selected_accent_key === "none") {
+      const current_profile = active_loaded_project_state_object.voiceMapping[character_name_string].voiceProfile || "";
+      const clean_base = strip_util ? strip_util(current_profile) : current_profile;
+      const restored_base = clean_base || active_loaded_project_state_object.voiceMapping[character_name_string].baseVoice || "A clear, natural speaking voice.";
+      active_loaded_project_state_object.voiceMapping[character_name_string].voiceProfile = restored_base;
+      const voice_profile_textarea = document.getElementById(`voice_profile_textarea_${character_name_string}`);
+      if (voice_profile_textarea) {
+        voice_profile_textarea.value = restored_base;
+      }
+    }
+    recompile_character_design_prompt(character_name_string);
+    trigger_project_state_disk_flush();
+    if (selected_accent_key === "none") {
+      populate_voice_matrix_configuration_cards();
+    }
+  }
+}
+
+// WHAT: Updates the acoustic strength / prominence of the character's regional accent.
+// WHY: Allows fine-tuning between subtle hints (25%) and heavy native-speaker cadence (100%).
+function modify_character_accent_strength(character_name_string, selected_accent_strength) {
+  if (active_loaded_project_state_object && active_loaded_project_state_object.voiceMapping[character_name_string]) {
+    active_loaded_project_state_object.voiceMapping[character_name_string].accentStrength = selected_accent_strength;
+    recompile_character_design_prompt(character_name_string);
+    trigger_project_state_disk_flush();
+  }
+}
+
+// WHAT: Fine-tunes the character's core voice profile around the selected accent and strength.
+// WHY: Automatically rewrites/enriches the voice profile with dialect-specific articulatory phonetics,
+//      replaces conflicting tokens (e.g. royal -> regal for French), purges previous accent markers to prevent
+//      stacking/appending, and updates the UI and state.
+function tune_character_voice_profile_with_accent(character_name_string) {
+  if (!active_loaded_project_state_object || !active_loaded_project_state_object.voiceMapping[character_name_string]) {
+    return;
+  }
+  const character_profile_object = active_loaded_project_state_object.voiceMapping[character_name_string];
+  const accent_key = character_profile_object.accent || "none";
+  const accent_strength = character_profile_object.accentStrength || "pronounced";
+
+  if (accent_key === "none") {
+    alert("Please select an accent or dialect first from the dropdown.");
+    return;
+  }
+
+  const voice_profile_textarea = document.getElementById(`voice_profile_textarea_${character_name_string}`);
+  const current_voice_profile = voice_profile_textarea ? voice_profile_textarea.value : (character_profile_object.voiceProfile || "");
+
+  const strip_util = resolve_accent_stripper();
+  const tune_builder = resolve_accent_tuning_builder();
+
+  // WHAT: Ensure baseVoice stores the pristine, unaccented timbre characteristics
+  const clean_base = strip_util ? strip_util(current_voice_profile) : current_voice_profile;
+  const effective_base = clean_base || character_profile_object.baseVoice || "A clear, natural speaking voice.";
+  character_profile_object.baseVoice = effective_base;
+
+  if (tune_builder) {
+    const tuned_profile = tune_builder({
+      base_voice_profile: effective_base,
+      accent_key: accent_key,
+      accent_strength: accent_strength,
+      gender: character_profile_object.gender,
+      age: character_profile_object.age
+    });
+
+    character_profile_object.voiceProfile = tuned_profile;
+    if (voice_profile_textarea) {
+      voice_profile_textarea.value = tuned_profile;
+    }
+    recompile_character_design_prompt(character_name_string);
+    trigger_project_state_disk_flush();
+    populate_voice_matrix_configuration_cards();
+  }
+}
+
 // WHAT: Updates manual edits made to the character's core voice profile descriptor.
 // WHY: Binds the Qwen3 DesignVoice "Voice Profile" field to the persistent memory profile,
 //      then recompiles the full designPrompt character card to keep the DesignVoice API node in sync.
 function modify_character_voice_profile_text(character_name_string, updated_voice_profile_text) {
   if (active_loaded_project_state_object && active_loaded_project_state_object.voiceMapping[character_name_string]) {
     active_loaded_project_state_object.voiceMapping[character_name_string].voiceProfile = updated_voice_profile_text;
+    const strip_util = resolve_accent_stripper();
+    if (strip_util) {
+      const clean_base = strip_util(updated_voice_profile_text);
+      if (clean_base) {
+        active_loaded_project_state_object.voiceMapping[character_name_string].baseVoice = clean_base;
+      }
+    }
     recompile_character_design_prompt(character_name_string);
     trigger_project_state_disk_flush();
   }
@@ -1046,13 +1224,12 @@ function modify_character_personality_traits(character_name_string, updated_pers
   }
 }
 
-// WHAT: Updates manual edits made to the character's defining quote or philosophy.
-// WHY: Binds the Qwen3 DesignVoice "Personal Motto" field to the persistent memory profile,
-//      then recompiles the full designPrompt character card to keep the DesignVoice API node in sync.
-function modify_character_personal_motto(character_name_string, updated_personal_motto_text) {
+// WHAT: Updates manual edits made to the character's directorial and performance notes.
+// WHY: Persists directorial guidance, psychological intent, vocal delivery nuances, and scene context directly to the character profile.
+function modify_character_directorial_notes(character_name_string, updated_directorial_notes_text) {
   if (active_loaded_project_state_object && active_loaded_project_state_object.voiceMapping[character_name_string]) {
-    active_loaded_project_state_object.voiceMapping[character_name_string].personalMotto = updated_personal_motto_text;
-    recompile_character_design_prompt(character_name_string);
+    active_loaded_project_state_object.voiceMapping[character_name_string].directorialNotes = updated_directorial_notes_text;
+    active_loaded_project_state_object.voiceMapping[character_name_string].notes = updated_directorial_notes_text;
     trigger_project_state_disk_flush();
   }
 }
@@ -1175,43 +1352,61 @@ async function trigger_anchor_bake(character_name_string) {
   }
 }
 
-// WHAT: Recompiles the full multi-section designPrompt character card from individual Qwen3 schema fields.
+// WHAT: Recompiles the focused acoustic designPrompt from individual Qwen3 schema fields.
 // WHY: When any individual field (voiceProfile, identityBackground, physicalAppearance, personalityTraits)
-//      is edited manually in the UI, the designPrompt must be rebuilt as the complete character card string
-//      that gets sent directly to the VoiceStyle node (ID 43) of the Qwen3-TTS DesignVoice API workflow.
+//      is edited manually in the UI, the designPrompt must be rebuilt as the focused acoustic prompt string
+//      sent directly to the VoiceStyle node (ID 43) of the Qwen3-TTS DesignVoice API workflow.
+//      Non-acoustic lore (backstory, appearance) is omitted from designPrompt to prevent attention dilution.
 function recompile_character_design_prompt(character_name_string) {
   const character_profile_object = active_loaded_project_state_object.voiceMapping[character_name_string];
   if (!character_profile_object) return;
 
-  // WHAT: Assembling the Qwen3 character card from stored individual fields.
-  // WHY: Each field contributes a distinct semantic dimension to the synthesized voice print:
-  //      voice_profile → acoustic texture, identity_background → narrative gravity,
-  //      physical_appearance → pacing weight, personality_traits → delivery register, personal_motto → vocal intent.
-  const compiled_voice_profile_section = character_profile_object.voiceProfile || character_profile_object.baseVoice || "A clear, natural speaking voice.";
-  const compiled_identity_background_section = character_profile_object.identityBackground || "";
-  const compiled_physical_appearance_section = character_profile_object.physicalAppearance || "";
-  const compiled_personality_traits_section = character_profile_object.personalityTraits || "";
-  const compiled_personal_motto_section = character_profile_object.personalMotto || "";
+  const strip_util = resolve_accent_stripper();
+  const tune_builder = resolve_accent_tuning_builder();
 
+  const accent_key = character_profile_object.accent || "none";
+  const accent_strength = character_profile_object.accentStrength || "pronounced";
+  const character_type_string = character_profile_object.characterType || "Human";
   const gender_string = character_profile_object.gender || "Unknown";
   const age_string = character_profile_object.age || "Adult";
 
-  let rebuilt_design_prompt_string = `Character Name: ${character_name_string}\n`;
-  rebuilt_design_prompt_string += `Gender: ${gender_string}\n`;
-  rebuilt_design_prompt_string += `Age Category: ${age_string}\n`;
-  rebuilt_design_prompt_string += `Voice Profile: ${compiled_voice_profile_section}\n`;
-  if (compiled_identity_background_section) {
-    rebuilt_design_prompt_string += `Identity & Background: ${compiled_identity_background_section}\n`;
+  // WHAT: Strip any previously injected accent leads to obtain pristine core timbre.
+  // WHY: Guarantees that designPrompt never duplicates or stacks accent descriptors.
+  const raw_voice_text = (character_profile_object.voiceProfile || character_profile_object.baseVoice || "A clear, natural speaking voice.").trim();
+  const unaccented_base = strip_util ? strip_util(raw_voice_text) : raw_voice_text;
+  const effective_base = unaccented_base || character_profile_object.baseVoice || "A clear, natural speaking voice.";
+
+  let compiled_voice_profile_section = effective_base;
+  if (tune_builder && accent_key && accent_key !== "none") {
+    compiled_voice_profile_section = tune_builder({
+      base_voice_profile: effective_base,
+      accent_key: accent_key,
+      accent_strength: accent_strength,
+      gender: gender_string,
+      age: age_string
+    });
   }
-  if (compiled_physical_appearance_section) {
-    rebuilt_design_prompt_string += `Physical Appearance: ${compiled_physical_appearance_section}\n`;
+
+  const compiled_personality_traits_section = (character_profile_object.personalityTraits || "").trim();
+
+  let rebuilt_design_prompt_string = `Voice Profile: ${compiled_voice_profile_section}\n`;
+  if (character_type_string && character_type_string !== "Human") {
+    rebuilt_design_prompt_string += `Character Type: ${character_type_string}\n`;
   }
-  if (compiled_personality_traits_section) {
-    rebuilt_design_prompt_string += `Personality Traits: ${compiled_personality_traits_section}\n`;
+  if (gender_string && gender_string.toLowerCase() !== "unknown" && gender_string.toLowerCase() !== "neutral") {
+    rebuilt_design_prompt_string += `Gender: ${gender_string}\n`;
   }
-  if (compiled_personal_motto_section) {
-    rebuilt_design_prompt_string += `Personal Motto: ${compiled_personal_motto_section}`;
+  if (age_string && age_string.toLowerCase() !== "adult") {
+    rebuilt_design_prompt_string += `Age Category: ${age_string}\n`;
   }
+  if (compiled_personality_traits_section && compiled_personality_traits_section !== compiled_voice_profile_section) {
+    rebuilt_design_prompt_string += `Vocal Demeanor: ${compiled_personality_traits_section}\n`;
+  }
+
+  // WHAT: Studio isolation anchoring to prevent neural TTS reverb/echo hallucination.
+  // WHY: Without explicit acoustic environment instructions, diffusion models often simulate room reverb,
+  //      especially when descriptions mention depth, resonance, or projection.
+  rebuilt_design_prompt_string += `Acoustic Environment: Dry studio recording, close-microphone, soundproof vocal booth, zero reverb, zero echo.`;
 
   character_profile_object.designPrompt = rebuilt_design_prompt_string.trim();
 }
@@ -1293,19 +1488,26 @@ async function run_cast_discovery_pass_one() {
 
           if (!voice_mapping_matrix[character_key]) {
             // WHAT: Constructing standard initial schema for a newly discovered cast profile.
-            // WHY: Registers the new character under the Custom Voice Design workflow type with a unique static seed and color.
+            // WHY: Registers the new character under the Custom Voice Design workflow type with a unique static seed and a distinct timeline color.
+            const unique_timeline_color = assign_unique_character_timeline_color(voice_mapping_matrix, character_key);
             voice_mapping_matrix[character_key] = {
               voice: "Eric",
               seed: Math.floor(Math.random() * 90000) + 10000,
               isLocked: false,
               workflowType: "design",
               designPrompt: "",
-              colorCode: "#" + Math.floor(Math.random()*16777215).toString(16).padStart(6, '0')
+              colorCode: unique_timeline_color
             };
-          } else if (voice_mapping_matrix[character_key].isLocked) {
-            // WHAT: Skipping updates if the user locked this profile.
-            // WHY: Protects manual edits from being overwritten by subsequent AI scans.
-            continue;
+          } else {
+            // WHAT: Ensure existing characters without an assigned color receive a unique timeline color.
+            if (!voice_mapping_matrix[character_key].colorCode) {
+              voice_mapping_matrix[character_key].colorCode = assign_unique_character_timeline_color(voice_mapping_matrix, character_key);
+            }
+            if (voice_mapping_matrix[character_key].isLocked) {
+              // WHAT: Skipping updates if the user locked this profile.
+              // WHY: Protects manual edits from being overwritten by subsequent AI scans.
+              continue;
+            }
           }
           // WHAT: Extracting gender and age from the voice_profile string since the cast_discovery prompt
           //        returns them embedded there (e.g., "powerful, commanding middle-aged male voice").
@@ -1319,7 +1521,11 @@ async function run_cast_discovery_pass_one() {
           // WHAT: Detecting gender from the voice_profile descriptor.
           // WHY: The LLM embeds gender tokens like "male", "female" directly into the voice_profile string.
           let extracted_gender_label = "Unknown";
-          if (raw_voice_profile_string.includes("female")) {
+          if (raw_voice_profile_string.includes("asexual")) {
+            extracted_gender_label = "Asexual";
+          } else if (raw_voice_profile_string.includes("non-binary") || raw_voice_profile_string.includes("genderless") || raw_voice_profile_string.includes("androgynous")) {
+            extracted_gender_label = "Non-Binary";
+          } else if (raw_voice_profile_string.includes("female")) {
             extracted_gender_label = "Female";
           } else if (raw_voice_profile_string.includes("male")) {
             extracted_gender_label = "Male";
@@ -1353,13 +1559,20 @@ async function run_cast_discovery_pass_one() {
           const clean_identity_background_string = format_general_metadata_field_to_string(discovered_member.identity_background || "");
           const clean_physical_appearance_string = format_general_metadata_field_to_string(discovered_member.physical_appearance || "");
           const clean_personality_traits_string = format_general_metadata_field_to_string(discovered_member.personality_traits || "");
-          const clean_personal_motto_string = format_general_metadata_field_to_string(discovered_member.personal_motto || "");
 
           voice_mapping_matrix[character_key].voiceProfile = clean_voice_profile_string || "Normal physical voice";
           voice_mapping_matrix[character_key].identityBackground = clean_identity_background_string;
           voice_mapping_matrix[character_key].physicalAppearance = clean_physical_appearance_string;
           voice_mapping_matrix[character_key].personalityTraits = clean_personality_traits_string;
-          voice_mapping_matrix[character_key].personalMotto = clean_personal_motto_string;
+
+          // WHAT: Auto-detect if voice profile describes a regional accent or dialect.
+          // WHY: Pre-populates the Accent / Dialect dropdowns automatically during Pass 1 cast discovery.
+          const accent_detector = resolve_accent_detector();
+          const detected_accent_data = accent_detector
+            ? accent_detector(clean_voice_profile_string)
+            : { accent_key: "none", accent_strength: "pronounced" };
+          voice_mapping_matrix[character_key].accent = detected_accent_data.accent_key || "none";
+          voice_mapping_matrix[character_key].accentStrength = detected_accent_data.accent_strength || "pronounced";
 
           // WHAT: Backward-compatible population of legacy fields.
           // WHY: Other parts of the codebase (e.g., directorial script generation, style prompt compilation)
@@ -1367,25 +1580,22 @@ async function run_cast_discovery_pass_one() {
           voice_mapping_matrix[character_key].baseVoice = clean_voice_profile_string || voice_mapping_matrix[character_key].designPrompt || "Normal physical voice";
           voice_mapping_matrix[character_key].traits = clean_personality_traits_string || clean_voice_profile_string || "Story character";
 
-          // WHAT: Compiling the full multi-section Qwen3 DesignVoice character card as the designPrompt.
-          // WHY: This precompiled prompt is sent directly to the VoiceStyle PrimitiveString node (ID 43)
-          //      in the Qwen3-tts-DesignVoice_API.json workflow during synthesis. By assembling it now,
-          //      the synthesis handler can use it as-is without needing to re-read individual fields.
-          let compiled_design_prompt_character_card = `Character Name: ${character_key}\n`;
-          compiled_design_prompt_character_card += `Gender: ${discovered_member.gender || extracted_gender_label}\n`;
-          compiled_design_prompt_character_card += `Age Category: ${discovered_member.implied_age || extracted_age_label}\n`;
-          compiled_design_prompt_character_card += `Voice Profile: ${clean_voice_profile_string || "Normal physical voice"}\n`;
-          if (clean_identity_background_string) {
-            compiled_design_prompt_character_card += `Identity & Background: ${clean_identity_background_string}\n`;
+          // WHAT: Compiling the focused acoustic Qwen3 DesignVoice prompt as the designPrompt.
+          // WHY: This prompt is sent directly to the VoiceStyle PrimitiveString node (ID 43)
+          //      in the Qwen3-tts-DesignVoice_API.json workflow during synthesis.
+          //      Focuses on acoustic dimensions (voice profile, gender, age, vocal demeanor)
+          //      while omitting lore/appearance descriptions that distract acoustic conditioning.
+          let compiled_design_prompt_character_card = `Voice Profile: ${clean_voice_profile_string || "Normal physical voice"}\n`;
+          const character_gender = discovered_member.gender || extracted_gender_label;
+          const character_age = discovered_member.implied_age || extracted_age_label;
+          if (character_gender && character_gender.toLowerCase() !== "unknown" && character_gender.toLowerCase() !== "neutral") {
+            compiled_design_prompt_character_card += `Gender: ${character_gender}\n`;
           }
-          if (clean_physical_appearance_string) {
-            compiled_design_prompt_character_card += `Physical Appearance: ${clean_physical_appearance_string}\n`;
+          if (character_age && character_age.toLowerCase() !== "adult") {
+            compiled_design_prompt_character_card += `Age Category: ${character_age}\n`;
           }
-          if (clean_personality_traits_string) {
-            compiled_design_prompt_character_card += `Personality Traits: ${clean_personality_traits_string}\n`;
-          }
-          if (clean_personal_motto_string) {
-            compiled_design_prompt_character_card += `Personal Motto: ${clean_personal_motto_string}`;
+          if (clean_personality_traits_string && clean_personality_traits_string !== clean_voice_profile_string) {
+            compiled_design_prompt_character_card += `Vocal Demeanor: ${clean_personality_traits_string}`;
           }
           voice_mapping_matrix[character_key].designPrompt = compiled_design_prompt_character_card.trim();
 
@@ -1907,21 +2117,17 @@ function trigger_open_master_folder() {
 }
 
 // WHAT: Populates the test phrase textarea with a pre-defined calibration script.
-// WHY: Allows the user to quickly load phonetically dense scripts for voice testing.
+// WHY: Delegates script lookup to pure VoiceMatrixPureHelpers module.
 function populate_test_phrase_dropdown(character_name_string, selected_option_value) {
-  const scripts = {
-    "option1": "The direct path through the valley was covered in thick, dark moss. Young children should always evaluate their choices before jumping into unknown waters. She saw a magnificent bluejay perched high upon the smooth wooden fence, singing a remarkably clear tune that echoed softly across the quiet, frozen northern landscape.",
-    "option2": "Please pack those five big leather bags into the red truck as quickly as possible. We realized the complex project required specific technical expertise and an extra measure of patience. The bright yellow sunlight cast long, dramatic shadows through the glass windows, creating a striking contrast against the rough stone floor.",
-    "option3": "The silver sunrise cast a sharp reflection across the frozen surface of the lake. She observed several small, unusual birds searching for seeds beneath the thick brush. It was a exceptionally quiet morning, matching her peaceful state of mind before the long, strenuous journey across the southern plains finally began.",
-    "option4": "Please pull the heavy black tarp completely over the dynamic equipment before the storm begins. We discovered that a background packet of technical data could predict the group’s behavior with remarkable accuracy. The bright spotlight created distinct, dramatic patterns on the dark wooden floor, completely captivating the quiet audience.",
-    "option5": "The winding mountain trail offered a truly magnificent view of the entire valley below. Many local folklore stories were originally written around these ancient, towering pine trees. As the cold autumn wind began to howl, a strange sense of wonder and calm settled over the solitary traveler."
-  };
+  const script_text = (_voice_matrix_helpers && _voice_matrix_helpers.get_calibration_script_by_option_key)
+    ? _voice_matrix_helpers.get_calibration_script_by_option_key(selected_option_value)
+    : (_voice_matrix_helpers.STANDARD_CALIBRATION_SCRIPTS && _voice_matrix_helpers.STANDARD_CALIBRATION_SCRIPTS[selected_option_value]);
 
-  if (scripts[selected_option_value]) {
+  if (script_text) {
     const textarea = document.getElementById(`test_phrase_${character_name_string}`);
     if (textarea) {
-      textarea.value = scripts[selected_option_value];
-      modify_character_test_phrase(character_name_string, scripts[selected_option_value]);
+      textarea.value = script_text;
+      modify_character_test_phrase(character_name_string, script_text);
     }
   }
 }
@@ -2063,13 +2269,35 @@ async function save_custom_voice_to_comfyui(character_name_string) {
 }
 
 // WHAT: Resets the character voice mapping to remove the saved Character Anchor.
-// WHY: Allows the user to unbind a saved character voice.
+// WHY: Allows the user to unbind a saved character voice and clear locked audio anchors for fresh generation.
 function trigger_character_voice_mapping_reset(character_name_string) {
   if (confirm(`Are you sure you want to unbind the Character Anchor for "${character_name_string}"?`)) {
     if (active_loaded_project_state_object && active_loaded_project_state_object.voiceMapping[character_name_string]) {
-      delete active_loaded_project_state_object.voiceMapping[character_name_string].savedVoiceFilename;
+      const char_profile = active_loaded_project_state_object.voiceMapping[character_name_string];
+      delete char_profile.savedVoiceFilename;
+      delete char_profile.anchorFilePath;
+      delete char_profile.anchorBakedAt;
+      delete char_profile.lockedTake;
+      delete char_profile.lockedTakePath;
+      recompile_character_design_prompt(character_name_string);
       trigger_project_state_disk_flush();
       populate_voice_matrix_configuration_cards();
     }
   }
+}
+
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = {
+    assign_unique_character_timeline_color,
+    DISTINCT_TIMELINE_PALETTE,
+    hsl_to_hex_color,
+    recompile_character_design_prompt,
+    modify_character_accent,
+    modify_character_accent_strength,
+    tune_character_voice_profile_with_accent,
+    set_character_synthesis_mode,
+    modify_character_workflow_type,
+    modify_character_type,
+    modify_character_directorial_notes
+  };
 }

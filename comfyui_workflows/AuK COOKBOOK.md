@@ -5,7 +5,7 @@ AuK uses a unified ChatML-style input format, with each task specified by a natu
 For ComfyUI, use these instruction templates in the **AuK Generate / Edit** node and connect reference/source audio as described in the [ComfyUI Workflow Setup](../README.md#external-services--workflows-setup).
 - **Two Workflow Formats**: This directory contains **human-readable canvas workflows** (`.json`) designed for visual inspection and manual testing directly inside the ComfyUI web interface, and companion **API payloads** (`_api.json`) used programmatically by the desktop app backend.
 - **Duration & PE**: In the `AuKGenerateEdit` node, setting `duration_mode="Auto Estimate (TTS Recommended)"` (or `generation_seconds=0` with Prompt Expansion) enables automatic duration estimation. With manual duration, supply a positive duration in seconds.
-- **Audio Budget**: ComfyUI enforces a shared 30-second source/reference-plus-target budget, so longer synthesis requests require shorter reference audio clips.
+- **Audio Budget & Anchor Calibration**: ComfyUI enforces a shared 30-second source/reference-plus-target budget, so longer synthesis requests require shorter reference audio clips. In the Voice Matrix, **Option 1 (Recommended - 6s)** provides a phonetically balanced 6-second master anchor (*"The direct path through the valley was covered in thick, dark moss, while a magnificent bluejay sang a remarkably clear and articulate melody in the calm morning air."*). A 6-second master anchor generates in ~5 seconds, prevents duration drift, and leaves 24 seconds of audio budget for chapter line generation with AuK-02-Voice-Clone.
 
 ## ComfyUI Workflows & Task Directory
 

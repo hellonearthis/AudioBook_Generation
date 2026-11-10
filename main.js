@@ -7,7 +7,7 @@
 // WHY: Decomposed from a monolithic architecture into specialized service modules:
 //      - services/workspace_service.js: Project lifecycle, file dialogs, context menus
 //      - services/audio_ffmpeg_service.js: Native timeline stitching, metadata, peaks markers
-//      - services/laya_clm_service.js: Sub-25ms fast attribution, CLM System One, QC calibration
+//      - services/laya_service.js: Sub-25ms fast attribution, Laya Decision Engine, QC calibration
 //      - services/ai_pipeline_service.js: LLM extraction, screenplay formatting, style merging
 //      - services/audio_queue_service.js: Sequential ComfyUI queue, voice cloning, anchor baking
 //      - services/auk_postprod_service.js: AuK audio editing suite (whisper, pitch, denoise)
@@ -37,7 +37,7 @@ protocol.registerSchemesAsPrivileged([
 // WHAT: Importing service registrars.
 const { register_workspace_handlers } = require("./services/workspace_service");
 const { register_audio_ffmpeg_handlers } = require("./services/audio_ffmpeg_service");
-const { register_laya_clm_handlers } = require("./services/laya_clm_service");
+const { register_laya_handlers } = require("./services/laya_service");
 const { register_ai_pipeline_handlers, detect_unmarked_spans, detect_unmarked_spans_joint } = require("./services/ai_pipeline_service");
 const { register_audio_queue_handlers } = require("./services/audio_queue_service");
 const { register_auk_postprod_handlers } = require("./services/auk_postprod_service");
@@ -178,7 +178,7 @@ app.whenReady().then(() => {
   // WHAT: Registering modular IPC handlers across all domain services.
   register_workspace_handlers(ipcMain, get_primary_window);
   register_audio_ffmpeg_handlers(ipcMain);
-  register_laya_clm_handlers(ipcMain, () => detect_unmarked_spans, () => detect_unmarked_spans_joint);
+  register_laya_handlers(ipcMain, () => detect_unmarked_spans, () => detect_unmarked_spans_joint);
   register_ai_pipeline_handlers(ipcMain, get_primary_window);
   register_audio_queue_handlers(ipcMain, get_primary_window);
   register_auk_postprod_handlers(ipcMain);

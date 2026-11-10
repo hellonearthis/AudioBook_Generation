@@ -2,6 +2,10 @@
 const filesystem_library = require("fs");
 const path_library = require("path");
 
+const editor_card_templates_content = filesystem_library.readFileSync(
+  path_library.resolve(__dirname, "../renderer/js/modules/editor_card_templates.js"),
+  "utf8"
+);
 const editor_script_content = filesystem_library.readFileSync(
   path_library.resolve(__dirname, "../renderer/js/editor.js"),
   "utf8"
@@ -69,7 +73,7 @@ describe("Laya Fast Decision Engine Integration", () => {
     window.configuration_attribution_engine = "laya";
 
     // Load scripts into jsdom window context together so top-level script variables are shared
-    window.eval(app_script_content + "\n" + editor_script_content);
+    window.eval(editor_card_templates_content + "\n" + app_script_content + "\n" + editor_script_content);
   });
 
   afterEach(() => {

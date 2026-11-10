@@ -12,6 +12,7 @@ const {
   update_character_emotional_intensity,
   resolve_relationship_emotional_baseline,
   compile_auk_emotional_instruction,
+  build_auk_clone_instruction,
   get_calibrated_drift_threshold
 } = require("../services/emotional_arc_service");
 
@@ -167,5 +168,50 @@ describe("Emotional Arc 5: Intensity-Calibrated Speaker Drift Thresholds", () =>
     const calibrated_check = evaluate_speaker_timbre_drift(screaming_take, neutral_anchor, 0.75, 5);
     expect(calibrated_check.is_drift_outlier).toBe(false);
     expect(calibrated_check.effective_threshold).toBe(0.60);
+  });
+});
+
+describe("Emotional Arc 6: AuK Zero-Shot Clone Delivery Instructions", () => {
+  test("formats whisper, adverbial delivery tags, and subtext into exact AuK clone templates", () => {
+    // 1. Whisper direction
+    const whisper_instr = build_auk_clone_instruction({
+      direction: "whispering",
+      dialogue_text: "Be quiet, someone is coming."
+    });
+    expect(whisper_instr).toBe("Say the following in a whisper with the same voice: 'Be quiet, someone is coming.'");
+
+    // 2. Adverbial direction (angrily)
+    const angry_instr = build_auk_clone_instruction({
+      direction: "angrily",
+      dialogue_text: "How could you do this to me?!"
+    });
+    expect(angry_instr).toBe("Say the following angrily with the same voice: 'How could you do this to me?!'");
+
+    // 3. Shouting direction
+    const shout_instr = build_auk_clone_instruction({
+      direction: "shouting",
+      dialogue_text: "Get out of here!"
+    });
+    expect(shout_instr).toBe("Say the following shouting with the same voice: 'Get out of here!'");
+
+    // 4. Tone direction with subtext and breath
+    const tone_instr = build_auk_clone_instruction({
+      direction: "cold, detached",
+      intent: "hiding deep fear",
+      inject_breath: true,
+      dialogue_text: "I do not know what you mean."
+    });
+    expect(tone_instr).toBe(
+      "Say the following with the same voice, in a cold, detached tone: 'I do not know what you mean.'. Subtext: hiding deep fear. Preceded by an audible, subtle intake of breath."
+    );
+
+    // 5. Default/empty direction falls back to calibrated emotional baseline
+    const default_instr = build_auk_clone_instruction({
+      direction: "default delivery",
+      emotion: "calm",
+      intensity_value: 0.3,
+      dialogue_text: "The path is clear."
+    });
+    expect(default_instr).toContain("Say the following with the same voice, naturally, with collected delivery");
   });
 });

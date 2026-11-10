@@ -233,6 +233,67 @@ function compile_auk_emotional_instruction(options) {
 }
 
 /**
+ * WHAT: Builds the complete AuK Zero-Shot Voice Clone secondary instruction.
+ * WHY: AuK Diffusion Transformer requires the template "Say the following [delivery] with the same voice: '{text}'"
+ *      to dynamically modulate performance (whisper, shout, emotional delivery, subtext) without
+ *      drifting away from the locked character anchor audio.
+ *
+ * @param {Readonly<{
+ *   direction?: string,
+ *   emotion?: string,
+ *   intensity_value?: number,
+ *   expression?: "suppressed" | "released" | "balanced",
+ *   intent?: string,
+ *   inject_breath?: boolean,
+ *   dialogue_text: string
+ * }>} options
+ * @returns {string} Fully formed AuK clone instruction.
+ */
+function build_auk_clone_instruction(options) {
+  const {
+    direction,
+    emotion = "neutral",
+    intensity_value = 0.4,
+    expression = "balanced",
+    intent,
+    inject_breath = false,
+    dialogue_text
+  } = options;
+
+  let base_instruction = "";
+  const raw_direction = (direction || "").trim();
+
+  if (raw_direction && raw_direction !== "default delivery" && raw_direction !== "calm delivery") {
+    if (raw_direction.toLowerCase().startsWith("say the following")) {
+      base_instruction = raw_direction;
+    } else {
+      const lower_direction = raw_direction.toLowerCase();
+      if (lower_direction === "whisper" || lower_direction === "whispering" || lower_direction === "whispered") {
+        base_instruction = `Say the following in a whisper with the same voice: '${dialogue_text}'`;
+      } else if (lower_direction === "shout" || lower_direction === "shouting" || lower_direction === "shouted" || lower_direction === "yelling") {
+        base_instruction = `Say the following shouting with the same voice: '${dialogue_text}'`;
+      } else if (lower_direction.endsWith("ly")) {
+        base_instruction = `Say the following ${raw_direction} with the same voice: '${dialogue_text}'`;
+      } else {
+        base_instruction = `Say the following with the same voice, in a ${raw_direction} tone: '${dialogue_text}'`;
+      }
+    }
+  } else {
+    base_instruction = compile_auk_emotional_instruction({
+      emotion,
+      intensity_value,
+      expression,
+      dialogue_text
+    });
+  }
+
+  const subtext_fragment = intent ? `. Subtext: ${intent}` : "";
+  const breath_fragment = inject_breath ? `. Preceded by an audible, subtle intake of breath.` : "";
+
+  return `${base_instruction}${subtext_fragment}${breath_fragment}`;
+}
+
+/**
  * WHAT: Resolves intensity-calibrated drift thresholds for speaker embedding QC.
  * WHY: Shouts and high-intensity emotional deliveries naturally deform the vocal tract,
  *      causing lower cosine similarity to a neutral reference audio clip.
@@ -258,5 +319,6 @@ module.exports = {
   update_character_emotional_intensity,
   resolve_relationship_emotional_baseline,
   compile_auk_emotional_instruction,
+  build_auk_clone_instruction,
   get_calibrated_drift_threshold
 };

@@ -5,7 +5,7 @@
 //       VRAM eviction between llama-server and ComfyUI.
 // WHY: On consumer GPUs (e.g. 16GB VRAM), running both a 27B LLM and ComfyUI TTS concurrently
 //      causes out-of-memory errors. This service arbitrates GPU resources cleanly and only
-//      launches secondary backends (ComfyUI, Laya, CLM) when explicitly requested.
+//      launches secondary backends (ComfyUI, Laya) when explicitly requested.
 
 const http_client_library = require("http");
 const filesystem_library = require("fs");
@@ -359,10 +359,18 @@ async function ensure_laya_ready(laya_base_endpoint_url = "http://127.0.0.1:8765
       ? ["-ExecutionPolicy", "Bypass", "-File", launcher_script_path]
       : [launcher_script_path];
 
+    const laya_onnx_model_path = config.laya_onnx_path || process.env.LAYA_ONNX_PATH;
+    const laya_spawn_environment = {
+      ...process.env,
+      ...(laya_onnx_model_path ? { LAYA_ONNX_PATH: laya_onnx_model_path } : {}),
+      LAYA_MAX_OPTIONS: process.env.LAYA_MAX_OPTIONS || "32"
+    };
+
     const spawned_laya_process = child_process_library.spawn(spawn_cmd, spawn_args, {
       cwd: laya_dir,
       detached: true,
-      stdio: "ignore"
+      stdio: "ignore",
+      env: laya_spawn_environment
     });
     spawned_laya_process.unref();
   } catch (process_spawn_error) {
