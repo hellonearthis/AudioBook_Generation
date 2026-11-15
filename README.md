@@ -26,6 +26,8 @@ A local, offline desktop application built using **Electron**, designed to autom
 *   **Confidence Badges & Ambiguity Alerts**: Visual confidence indicators (`⚡ 95%` or amber `⚡ 42%`) and `📖 Unmarked` badges highlight dialogue spans and ambiguous lines for instant user review.
 *   **Sequential Synthesis Worker (Pass 4)**: Enqueues and compiles audio lines one-by-one in the background main thread to safeguard local CPU/GPU hardware capacities.
 *   **🧬 AuK Zero-Shot Voice Clone & Audio Editing Suite**: 17 ComfyUI workflows for zero-shot cloning, whisper conversion, pitch/speed shifts, de-accenting, and speech enhancement.
+*   **🎭 Drama 3 Zero-Shot Voice Clone & Speech Synthesis**: High-expressiveness MoE synthesis with automated Qwen3-ASR reference transcription, native paralinguistic tag execution (`[laughs]`, `[sighs]`, `[whispers]`), and automated VRAM expert cache management.
+*   **🧹 Smart VRAM Eviction & Hardware Protection**: Proactively flushes ComfyUI and LLM VRAM via `POST /free` upon model family transitions (AuK $\leftrightarrow$ Drama 3) and purges Drama 3 expert cache buildup every 5 consecutive runs.
 *   **Pure JS WAV Stitcher (Pass 5)**: Merges segment audios together entirely in native Javascript, stripping PCM WAV headers to prevent pops and injecting natural breathing pauses between alternating speakers.
 *   **Timeline Marker Exporter**: Generates companion CSV marker sheets mapping character spoken events directly to timeline offsets for quick DAW imports.
 *   **Timbre Mapping Matrix**: A dedicated configuration panel to randomize speech seeds, lock in master vocal anchors, and map voice profiles to active cast lists.
@@ -324,6 +326,12 @@ To achieve vocal consistency across an entire novel while allowing expressive em
    *   **📝 Speech Content Edit (`AuK-03`)**: Re-speaks targeted phrases in existing audio (`[replace]`, `[insert]`, `[remove]`).
    *   *Non-Destructive*: All edits produce a new incremental take (e.g. `Take 2`) so your original take remains intact for A/B comparison.
    *   *Full Workflow Directory*: See [comfyui_workflows/AuK COOKBOOK.md](comfyui_workflows/AuK%20COOKBOOK.md) for the complete directory of all 17 workflows.
+
+7. **🎭 Drama 3 Zero-Shot Voice Clone & Text-to-Speech (`drama3_voice_clone` & `drama3_tts`)**
+   Supports ComfyUI Drama 3 Mixture-of-Experts (MoE) workflows for expressive speech generation and zero-shot voice cloning:
+   *   **Automated Reference Transcription with Qwen3-ASR**: `drama3_voice_clone_api.json` couples Node `4` (`LoadAudio`) with Node `9` (`Qwen3ASRLoader`) and Node `10` (`Qwen3ASRTranscribe`). It transcribes reference recordings into text automatically, enabling Node `5` (`Drama3EncodeVoice`) to construct a high-precision `voice0` latent embedding without manual transcript typing.
+   *   **Native Text Paralinguistic Cues**: Drama 3 natively parses bracketed nonverbal vocal expressions directly in the text (e.g. `[sighs]`, `[laughs]`, `[whispers]`, `[giggles]`, `[screams]`), allowing subtle acoustic acting shifts without external secondary prompt adapters.
+   *   **Dynamic VRAM Transition Management**: Because Drama 3 retains an in-memory expert cache (~902 experts / ~2.6 GiB), the backend automatically triggers `POST /free` with `{"unload_models": true, "free_memory": true}` on engine family transitions (AuK $\leftrightarrow$ Drama 3) and after every 5 consecutive Drama 3 batch generations (`DRAMA3_EXPERT_CACHE_CLEANUP_THRESHOLD = 5`), preventing VRAM memory fragmentation.
 
 ---
 
@@ -698,6 +706,170 @@ npm run dev
 When the application is running, you can use these shortcuts to debug and inspect:
 *   **`Ctrl + R`** (or `Cmd + R` on macOS / `F5`): Reloads the HTML layout and style configurations without restarting the core desktop process.
 *   **`Ctrl + Shift + I`** (or `Cmd + Option + I` on macOS / `F12`): Opens the Chromium DevTools console directly inside Electron to inspect styles and log API payloads.
+
+---
+
+## Pure Functional Architecture (JS / TS) Developer Tutorial & Guide
+
+Every module and pure service in this application adheres strictly to the **Pure Functional Architecture Protocol**. By eliminating mutable module variables, shared singletons, and object-oriented class hierarchies for domain computation, the codebase remains deterministic, 100% unit-testable without mocks, and crash-resilient across concurrent background operations.
+
+### The Four Core Invariants
+
+1. **Deterministic Pure Transformations**:
+   Given identical inputs, functions must always return the exact same output without observing or altering external environment state.
+2. **Functional Core, Imperative Shell**:
+   Computational logic (pacing, duration estimation, emotional instruction composition, quote splitting, relationship state progression) is 100% pure. Side effects (file I/O, DOM manipulation, HTTP networking, hardware clocks) are strictly confined to the outermost perimeter.
+3. **Plain Data Records & Standalone Functions (No `class` / `this` for Domain Logic)**:
+   Domain entities are represented as plain objects and records. Behavior is modeled exclusively as standalone pure functions accepting data as arguments.
+4. **Immutability by Default**:
+   Prohibit in-place mutation methods (`.push()`, `.splice()`, `.sort()`). Return fresh immutable structures via spreads (`[...array]`, `{ ...object }`) or modern non-mutating transformations (`.map()`, `.filter()`, `.toSorted()`).
+
+---
+
+### Tutorial-Style Examples: How to Code with Pure JS Functions
+
+Below are concrete, runnable tutorial examples demonstrating how the application's pure functional services operate.
+
+#### Tutorial 1: Pure Audio Duration Estimation (`services/audio_duration_estimator.js`)
+*How it works*: Calculates exact generation duration windows in seconds based on word count, punctuation pause weights, and safety buffers. Notice there are zero external dependencies, no mutable module variables, and zero side effects.
+
+```javascript
+const { compute_speech_duration_seconds } = require("./services/audio_duration_estimator");
+
+// WHAT: Estimating the optimal generation duration for an AuK Zero-Shot line.
+// WHY: AuK synthesizers require an explicit time window hint. A pure calculator
+// guarantees deterministic cadence without clipping text or leaving trailing silence.
+const sample_dialogue_line = "The direct path through the valley was covered in thick, dark moss.";
+
+const calculated_duration_seconds = compute_speech_duration_seconds({
+  target_dialogue_text: sample_dialogue_line,
+  explicit_generation_seconds: null // Uses mathematical word-count heuristic
+});
+
+console.log(`Calculated duration: ${calculated_duration_seconds}s`);
+// Output: Calculated duration: 5.76s (derived from 12 words * 0.38s + punctuation weight + 1.2s buffer)
+```
+
+#### Tutorial 2: Pure Relationship State Resolution (`services/relationship_state_service.js`)
+*How it works*: Resolves the interpersonal dynamic (tone, power dynamic, status) between a pair of characters at an exact chapter and segment index. The state timeline is modeled as an immutable array of historical snapshots; the resolver searches chronologically without mutating anything.
+
+```javascript
+const { resolve_relationship_state_at_position } = require("./services/relationship_state_service");
+
+// WHAT: Resolving the active dynamic between Maren and Josh at Chapter 7, Segment 3.
+// WHY: A pure lookup over chronological state arrays ensures that lines read
+// earlier in the book reflect earlier dynamics, while later scenes reflect estrangement.
+const sample_relationship_entity = {
+  id: "maren_josh",
+  a: "Maren",
+  b: "Josh",
+  states: [
+    { from: { chapter: 1, segment: 1 }, relation_tone: "warm", power_dynamic: "a_over_b", status: "current" },
+    { from: { chapter: 7, segment: 3 }, relation_tone: "tense", power_dynamic: "equal", status: "current" },
+    { from: { chapter: 12, segment: 1 }, relation_tone: "hostile", power_dynamic: "b_over_a", status: "estranged" }
+  ]
+};
+
+const resolved_state = resolve_relationship_state_at_position(
+  sample_relationship_entity,
+  7, // target chapter
+  3  // target segment
+);
+
+console.log(resolved_state.relation_tone);  // "tense"
+console.log(resolved_state.power_dynamic);  // "equal"
+```
+
+#### Tutorial 3: Pure Directorial Instruction Formatting (`services/emotional_arc_service.js`)
+*How it works*: Compiles natural language AuK secondary prompt instructions from acting dimensions (direction, emotion, intensity, intent, breath cues). It treats strings and objects as immutable inputs and returns a freshly formatted instruction string.
+
+```javascript
+const { build_auk_clone_instruction } = require("./services/emotional_arc_service");
+
+// WHAT: Assembling the secondary instruction prompt for AuK Zero-Shot Voice Clone.
+// WHY: Combines line intent, theatrical emotion, somatic intensity, and breath cues
+// into a unified directive that neural TTS models execute with theatrical nuance.
+const sample_instruction = build_auk_clone_instruction({
+  direction: "cold, steady warning",
+  emotion: "angry",
+  intensity_value: 0.85,
+  expression: "suppressed",
+  intent: "intimidate opponent into submission",
+  inject_breath: true,
+  dialogue_text: "Do not test my patience."
+});
+
+console.log(sample_instruction);
+// Output: "Take a subtle breath before speaking. Speak with cold, steady warning, conveyed through intense anger with suppressed, tightly held-back expression. Intent: intimidate opponent into submission."
+```
+
+#### Tutorial 4: Pure Screenplay Undo/Redo State Machine (`renderer/js/modules/editor_undo_history.js`)
+*How it works*: Manages undo/redo history using pure state transitions `(previousHistoryState, action) => nextHistoryState`. Instead of mutating arrays, it returns a new immutable state record with bounded stack depth (`MAXIMUM_UNDO_STACK_CAPACITY = 50`).
+
+```javascript
+const {
+  create_initial_undo_history_state,
+  transition_script_undo_history
+} = require("./renderer/js/modules/editor_undo_history");
+
+// Step 1: Create initial pure history state
+const initial_history = create_initial_undo_history_state([
+  { id: 1, speaker: "Narrator", text: "It was a dark night." }
+]);
+
+// Step 2: Record an edit (pure transition returning fresh history object)
+const history_after_edit = transition_script_undo_history(
+  initial_history,
+  {
+    type: "RECORD_CHANGE",
+    script_segments_payload: [
+      { id: 1, speaker: "Narrator", text: "It was a dark and stormy night." }
+    ]
+  }
+);
+
+// Step 3: Undo the edit
+const history_after_undo = transition_script_undo_history(
+  history_after_edit,
+  { type: "UNDO" }
+);
+
+console.log(history_after_undo.present_script_segments_state[0].text);
+// Output: "It was a dark night."
+```
+
+#### Tutorial 5: Pure Cell Quote Splitting (`renderer/js/modules/editor_cell_splitting.js`)
+*How it works*: Splits a single narrative block containing dialogue into distinct atomic segment records. It normalizes typographic curly quotes and segments text purely by index offsets without regex side effects.
+
+```javascript
+const { split_segment_at_quote_boundaries } = require("./renderer/js/modules/editor_cell_splitting");
+
+const mixed_prose_block = {
+  id: "segment_42",
+  type: "narrator",
+  speaker: "Narrator",
+  text: 'She stared across the canyon. "We cannot stay here," she said quietly.'
+};
+
+const split_result = split_segment_at_quote_boundaries(mixed_prose_block);
+
+console.log(split_result.length); // 3 discrete segments
+console.log(split_result[0].text); // "She stared across the canyon. " (type: narrator)
+console.log(split_result[1].text); // "We cannot stay here," (type: dialogue, speaker: "She")
+console.log(split_result[2].text); // " she said quietly." (type: narrator)
+```
+
+#### Tutorial 6: Model Family Routing & VRAM Eviction (`services/audio_queue_service.js`)
+*How it works*: Classifies any workflow identifier into its root model family (`"drama3"`, `"auk"`, `"qwen"`). If a family transition is detected, it triggers a proactive VRAM release (`POST /free` with `{ unload_models: true, free_memory: true }`) so competing models never exhaust GPU memory.
+
+```javascript
+const { get_workflow_family, DRAMA3_EXPERT_CACHE_CLEANUP_THRESHOLD } = require("./services/audio_queue_service");
+
+console.log(get_workflow_family("drama3_voice_clone")); // "drama3"
+console.log(get_workflow_family("auk_instruct_tts"));    // "auk"
+console.log(get_workflow_family("qwen3_design"));       // "qwen"
+console.log(DRAMA3_EXPERT_CACHE_CLEANUP_THRESHOLD);      // 5 (triggers automated expert cache purge)
+```
 
 ---
 

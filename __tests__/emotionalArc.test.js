@@ -213,5 +213,90 @@ describe("Emotional Arc 6: AuK Zero-Shot Clone Delivery Instructions", () => {
       dialogue_text: "The path is clear."
     });
     expect(default_instr).toContain("Say the following with the same voice, naturally, with collected delivery");
+
+    // 6. Automatic translation of inline paralinguistic cues into natural language acting prompts
+    const paralinguistic_instr = build_auk_clone_instruction({
+      direction: "default delivery",
+      emotion: "calm",
+      intensity_value: 0.2,
+      dialogue_text: "I cannot believe you did that! [laughs] Are you serious? [sighs]"
+    });
+    expect(paralinguistic_instr).toContain("laughing with an amused chuckle");
+    expect(paralinguistic_instr).toContain("taking a heavy, audible sigh");
+    expect(paralinguistic_instr).toContain("'I cannot believe you did that! Are you serious?'");
+    expect(paralinguistic_instr).not.toContain("[laughs]");
+    expect(paralinguistic_instr).not.toContain("[sighs]");
+
+    // 7. Conversational delivery phrases like "spoken with amused banter"
+    const banter_instr = build_auk_clone_instruction({
+      direction: "spoken with amused banter",
+      dialogue_text: "Well, look who finally decided to join us."
+    });
+    expect(banter_instr).toBe(
+      "Say the following with the same voice, spoken with amused banter: 'Well, look who finally decided to join us.'"
+    );
+
+    // 8. Shouted directions like shouted "Get down!"
+    const shouted_direction_instr = build_auk_clone_instruction({
+      direction: "shouted",
+      dialogue_text: "Get down!"
+    });
+    expect(shouted_direction_instr).toBe(
+      "Say the following shouting with the same voice: 'Get down!'"
+    );
+
+    // 9. Inline paralinguistic tag for [shouted] in raw text
+    const inline_shouted_instr = build_auk_clone_instruction({
+      direction: "default delivery",
+      emotion: "fearful",
+      intensity_value: 0.8,
+      dialogue_text: "[shouted] Get down!"
+    });
+    expect(inline_shouted_instr).toContain("shouting with forceful projection");
+    expect(inline_shouted_instr).toContain("'Get down!'");
+    expect(inline_shouted_instr).not.toContain("[shouted]");
+
+    // 10. Dialogue text with various quote marks or lack of quote marks
+    const single_quoted = build_auk_clone_instruction({
+      direction: "in a questioning tone",
+      dialogue_text: "'other round'"
+    });
+    expect(single_quoted).toBe(
+      "Say the following with the same voice, in a questioning tone: 'other round'"
+    );
+
+    const curly_quoted = build_auk_clone_instruction({
+      direction: "in a questioning tone",
+      dialogue_text: "“other round”"
+    });
+    expect(curly_quoted).toBe(
+      "Say the following with the same voice, in a questioning tone: 'other round'"
+    );
+
+    const unquoted = build_auk_clone_instruction({
+      direction: "in a questioning tone",
+      dialogue_text: "other round"
+    });
+    expect(unquoted).toBe(
+      "Say the following with the same voice, in a questioning tone: 'other round'"
+    );
+
+    // 11. Director Note field usage (alone and combined with direction)
+    const note_alone = build_auk_clone_instruction({
+      director_note: "weary exhaustion, staring into the glass",
+      dialogue_text: "'other round'"
+    });
+    expect(note_alone).toBe(
+      "Say the following with the same voice, weary exhaustion, staring into the glass: 'other round'"
+    );
+
+    const note_with_direction = build_auk_clone_instruction({
+      direction: "spoken with amused banter",
+      director_note: "leaning over the mahogany counter",
+      dialogue_text: "Well, look who finally decided to join us."
+    });
+    expect(note_with_direction).toBe(
+      "Say the following with the same voice, spoken with amused banter [Director: leaning over the mahogany counter]: 'Well, look who finally decided to join us.'"
+    );
   });
 });

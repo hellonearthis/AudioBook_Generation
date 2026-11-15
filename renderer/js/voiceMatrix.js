@@ -288,29 +288,30 @@ const DISTINCT_TIMELINE_PALETTE = Object.freeze([
 // WHAT: Converts HSL color values to a standardized 6-digit hexadecimal color string.
 // WHY: Provides deterministic color generation for dynamic timeline lanes when the cast exceeds curated palette.
 function hsl_to_hex_color(hue_degrees, saturation_percent, lightness_percent) {
-  const s = saturation_percent / 100;
-  const l = lightness_percent / 100;
-  const c = (1 - Math.abs(2 * l - 1)) * s;
-  const x = c * (1 - Math.abs(((hue_degrees / 60) % 2) - 1));
-  const m = l - c / 2;
-  let r = 0, g = 0, b = 0;
+  const normalized_saturation = saturation_percent / 100;
+  const normalized_lightness = lightness_percent / 100;
+  const chroma_value = (1 - Math.abs(2 * normalized_lightness - 1)) * normalized_saturation;
+  const intermediate_x_value = chroma_value * (1 - Math.abs(((hue_degrees / 60) % 2) - 1));
+  const lightness_match_offset = normalized_lightness - chroma_value / 2;
+  let red_channel = 0, green_channel = 0, blue_channel = 0;
 
   if (hue_degrees >= 0 && hue_degrees < 60) {
-    r = c; g = x; b = 0;
+    red_channel = chroma_value; green_channel = intermediate_x_value; blue_channel = 0;
   } else if (hue_degrees >= 60 && hue_degrees < 120) {
-    r = x; g = c; b = 0;
+    red_channel = intermediate_x_value; green_channel = chroma_value; blue_channel = 0;
   } else if (hue_degrees >= 120 && hue_degrees < 180) {
-    r = 0; g = c; b = x;
+    red_channel = 0; green_channel = chroma_value; blue_channel = intermediate_x_value;
   } else if (hue_degrees >= 180 && hue_degrees < 240) {
-    r = 0; g = x; b = c;
+    red_channel = 0; green_channel = intermediate_x_value; blue_channel = chroma_value;
   } else if (hue_degrees >= 240 && hue_degrees < 300) {
-    r = x; g = 0; b = c;
+    red_channel = intermediate_x_value; green_channel = 0; blue_channel = chroma_value;
   } else {
-    r = c; g = 0; b = x;
+    red_channel = chroma_value; green_channel = 0; blue_channel = intermediate_x_value;
   }
 
-  const to_hex = (channel) => Math.round((channel + m) * 255).toString(16).padStart(2, "0");
-  return `#${to_hex(r)}${to_hex(g)}${to_hex(b)}`;
+  const format_channel_to_two_digit_hex = (channel_intensity) =>
+    Math.round((channel_intensity + lightness_match_offset) * 255).toString(16).padStart(2, "0");
+  return `#${format_channel_to_two_digit_hex(red_channel)}${format_channel_to_two_digit_hex(green_channel)}${format_channel_to_two_digit_hex(blue_channel)}`;
 }
 
 // WHAT: Determines a guaranteed unique timeline color for a newly discovered or unassigned character.
@@ -441,9 +442,15 @@ function populate_voice_matrix_configuration_cards() {
       );
     }
 
-    const is_auk_clone_mode = character_timbre_details.synthesisMode === "auk_clone" ||
-      character_timbre_details.workflowType === "auk_voice_clone";
-    const is_auk_design_mode = !is_auk_clone_mode;
+    const is_drama3_clone_mode = character_timbre_details.synthesisMode === "drama3_clone" ||
+      character_timbre_details.workflowType === "drama3_voice_clone";
+    const is_drama3_tts_mode = character_timbre_details.synthesisMode === "drama3_tts" ||
+      character_timbre_details.workflowType === "drama3_tts";
+    const is_auk_clone_mode = !is_drama3_clone_mode && !is_drama3_tts_mode && (
+      character_timbre_details.synthesisMode === "auk_clone" ||
+      character_timbre_details.workflowType === "auk_voice_clone"
+    );
+    const is_auk_design_mode = !is_drama3_clone_mode && !is_drama3_tts_mode && !is_auk_clone_mode;
 
     const reference_audio_file_path = character_timbre_details.referenceAudioPath ||
       character_timbre_details.anchorFilePath ||
@@ -537,6 +544,8 @@ function populate_voice_matrix_configuration_cards() {
         character_timbre_details,
         is_auk_clone_mode,
         is_auk_design_mode,
+        is_drama3_clone_mode,
+        is_drama3_tts_mode,
         has_reference_audio,
         reference_audio_file_path,
         reference_audio_filename,
@@ -600,11 +609,17 @@ function modify_character_voice_mapping_template(character_name_string, selected
 }
 
 // WHAT: Modifying the selected voice synthesis engine workflow for the character.
-// WHY: Allows assigning AuK Voice Clone or AuK Voice Design (Instruct-TTS) as the default engine for this character.
+// WHY: Allows assigning AuK Voice Clone, AuK Voice Design, Drama 3 Voice Clone, or Drama 3 TTS as default engine.
 function modify_character_workflow_type(character_name_string, selected_workflow_type_identifier) {
   if (active_loaded_project_state_object && active_loaded_project_state_object.voiceMapping[character_name_string]) {
     const character_profile_object = active_loaded_project_state_object.voiceMapping[character_name_string];
-    if (selected_workflow_type_identifier === "auk_voice_clone") {
+    if (selected_workflow_type_identifier === "drama3_voice_clone" || selected_workflow_type_identifier === "drama3_clone") {
+      character_profile_object.workflowType = "drama3_voice_clone";
+      character_profile_object.synthesisMode = "drama3_clone";
+    } else if (selected_workflow_type_identifier === "drama3_tts" || selected_workflow_type_identifier === "drama3_text_to_speech") {
+      character_profile_object.workflowType = "drama3_tts";
+      character_profile_object.synthesisMode = "drama3_tts";
+    } else if (selected_workflow_type_identifier === "auk_voice_clone" || selected_workflow_type_identifier === "auk_clone") {
       character_profile_object.workflowType = "auk_voice_clone";
       character_profile_object.synthesisMode = "auk_clone";
     } else {
@@ -683,8 +698,8 @@ function modify_character_test_phrase(character_name_string, updated_test_phrase
   }
 }
 
-// WHAT: Flips the character's voice synthesis mode between AuK Voice Design and AuK Voice Clone.
-// WHY: Gives the user immediate control on the character card to sculpt with AuK Instruct-TTS or clone an audio recording.
+// WHAT: Flips the character's voice synthesis mode between AuK Voice Design/Clone and Drama 3 TTS/Clone.
+// WHY: Gives the user immediate control on the character card to sculpt with AuK/Drama 3 engines.
 function set_character_synthesis_mode(character_name_string, target_mode_string) {
   if (!active_loaded_project_state_object || !active_loaded_project_state_object.voiceMapping) {
     return;
@@ -692,7 +707,13 @@ function set_character_synthesis_mode(character_name_string, target_mode_string)
   const character_profile_object = active_loaded_project_state_object.voiceMapping[character_name_string];
   if (!character_profile_object) return;
 
-  if (target_mode_string === "auk_clone" || target_mode_string === "auk_voice_clone") {
+  if (target_mode_string === "drama3_clone" || target_mode_string === "drama3_voice_clone") {
+    character_profile_object.synthesisMode = "drama3_clone";
+    character_profile_object.workflowType = "drama3_voice_clone";
+  } else if (target_mode_string === "drama3_tts" || target_mode_string === "drama3_text_to_speech") {
+    character_profile_object.synthesisMode = "drama3_tts";
+    character_profile_object.workflowType = "drama3_tts";
+  } else if (target_mode_string === "auk_clone" || target_mode_string === "auk_voice_clone") {
     character_profile_object.synthesisMode = "auk_clone";
     character_profile_object.workflowType = "auk_voice_clone";
   } else {
@@ -836,20 +857,39 @@ function trigger_character_voice_test(character_name_string) {
     trigger_project_state_disk_flush();
   }
   
-  const is_auk_clone_active = character_profile_object && (
+  const is_drama3_clone_active = character_profile_object && (
+    character_profile_object.synthesisMode === "drama3_clone" ||
+    character_profile_object.workflowType === "drama3_voice_clone"
+  );
+  const is_drama3_tts_active = character_profile_object && (
+    character_profile_object.synthesisMode === "drama3_tts" ||
+    character_profile_object.workflowType === "drama3_tts"
+  );
+  const is_auk_clone_active = !is_drama3_clone_active && !is_drama3_tts_active && character_profile_object && (
     character_profile_object.synthesisMode === "auk_clone" ||
     character_profile_object.workflowType === "auk_voice_clone"
   );
 
-  const active_test_workflow_type = is_auk_clone_active ? "auk_voice_clone" : "auk_instruct_tts";
-  const active_test_workflow_label = is_auk_clone_active ? "AuK Clone" : "AuK Voice Design";
+  let active_test_workflow_type = "auk_instruct_tts";
+  let active_test_workflow_label = "AuK Voice Design";
+  if (is_drama3_clone_active) {
+    active_test_workflow_type = "drama3_voice_clone";
+    active_test_workflow_label = "Drama 3 Clone";
+  } else if (is_drama3_tts_active) {
+    active_test_workflow_type = "drama3_tts";
+    active_test_workflow_label = "Drama 3 TTS";
+  } else if (is_auk_clone_active) {
+    active_test_workflow_type = "auk_voice_clone";
+    active_test_workflow_label = "AuK Clone";
+  }
 
   const resolved_reference_audio_path = character_profile_object?.referenceAudioPath ||
     character_profile_object?.anchorFilePath ||
     character_profile_object?.voice?.reference_audio;
 
-  if (is_auk_clone_active && !resolved_reference_audio_path) {
-    alert(`Please load a voice audio file for "${character_name_string}" first to clone with AuK.`);
+  const requires_reference_audio = is_auk_clone_active || is_drama3_clone_active;
+  if (requires_reference_audio && !resolved_reference_audio_path) {
+    alert(`Please load a voice audio file for "${character_name_string}" first to clone with ${is_drama3_clone_active ? 'Drama 3' : 'AuK'}.`);
     trigger_character_reference_audio_load(character_name_string);
     return;
   }
@@ -882,7 +922,7 @@ function trigger_character_voice_test(character_name_string) {
         accent: character_profile_object?.accent,
         accentStrength: character_profile_object?.accentStrength,
         designPrompt: character_profile_object?.designPrompt,
-        referenceAudioPath: is_auk_clone_active ? resolved_reference_audio_path : undefined
+        referenceAudioPath: requires_reference_audio ? resolved_reference_audio_path : undefined
       }
     };
     
@@ -1488,13 +1528,13 @@ async function run_cast_discovery_pass_one() {
 
           if (!voice_mapping_matrix[character_key]) {
             // WHAT: Constructing standard initial schema for a newly discovered cast profile.
-            // WHY: Registers the new character under the Custom Voice Design workflow type with a unique static seed and a distinct timeline color.
+            // WHY: Registers the new character under the AuK Instruct-TTS descriptive prompt workflow type with a unique static seed and a distinct timeline color.
             const unique_timeline_color = assign_unique_character_timeline_color(voice_mapping_matrix, character_key);
             voice_mapping_matrix[character_key] = {
               voice: "Eric",
               seed: Math.floor(Math.random() * 90000) + 10000,
               isLocked: false,
-              workflowType: "design",
+              workflowType: "auk_instruct_tts",
               designPrompt: "",
               colorCode: unique_timeline_color
             };

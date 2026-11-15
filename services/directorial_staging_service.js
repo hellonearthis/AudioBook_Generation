@@ -9,7 +9,7 @@
 const EXPLICIT_VOICE_REGEX = /(?:her|his|their|[a-zA-Z]+'s)\s+voice\s+(?:was|sounded|became|grew)\s+([^.]+)/i;
 const PARTICIPLE_VOICE_REGEX = /(?:her|his|their|[a-zA-Z]+'s)?\s*voice\s+(softening|cracking|breaking|dropping|rising|tightening|wavering|trembling|quivering|faltering|thickening)(?:[^,.]+)/i;
 const PREP_TONE_REGEX = /(?:in|with)\s+an?\s+([^.]+?)\s+(?:voice|tone|cadence|rasp|murmur|whisper|growl|inflection|diction)/i;
-const SPEECH_VERB_REGEX = /(?:,\s*)?(?:(?:she|he|they|[A-Z][a-zA-Z]+)\s+)?(whispered|murmured|muttered|breathed|hissed|shouted|yelled|bellowed|screamed|gasped|choked|sobbed|snapped|barked|growled|spat|stammered|faltered|sighed|laughed|chuckled|replied|answered|said|asked|called|warned|commanded)(?:\s+(softly|quietly|gently|faintly|flatly|coldly|monotonously|harshly|bitterly|sharply|wearily|tiredly|heavily|urgently|desperately|breathlessly|huskily|dryly|slowly|firmly|smoothly))?/i;
+const SPEECH_VERB_REGEX = /(?:,\s*)?(?:(?:the\s+[a-zA-Z\s]{1,30}?|[A-Z][a-zA-Z]+|she|he|they|[a-zA-Z]+)\s+)?(whispered|murmured|muttered|breathed|hissed|shouted|yelled|bellowed|screamed|gasped|choked|sobbed|snapped|barked|growled|spat|stammered|faltered|sighed|laughed|chuckled|replied|answered|said|asked|called|warned|commanded|inquired|demanded|implored|pleaded|jeered|taunted|teased|bantered)(?:\s+(softly|quietly|gently|faintly|flatly|coldly|monotonously|harshly|bitterly|sharply|wearily|tiredly|heavily|urgently|desperately|breathlessly|huskily|dryly|slowly|firmly|smoothly|questioningly|inquisitively|curiously|nervously|anxiously|playfully|mockingly|sardonically))?/i;
 const VOICE_PREFIX_CLEANUP_REGEX = /^(?:her|his|their)\s+voice\s+(?:was|sounded|became|grew)\s+/i;
 
 /**
@@ -38,6 +38,7 @@ function extract_acoustic_cues_from_narrative_context(text) {
     is_urgent: false,
     is_weary: false,
     is_amused: false,
+    is_questioning: false,
     raw_acoustic_phrase: null
   };
 
@@ -102,6 +103,9 @@ function extract_acoustic_cues_from_narrative_context(text) {
   }
   if (cues.speech_verb === "laughed" || cues.speech_verb === "chuckled" || combined_search.includes("amused")) {
     cues.is_amused = true;
+  }
+  if (cues.speech_verb === "asked" || cues.speech_verb === "inquired" || cues.speech_adverb === "questioningly" || cues.speech_adverb === "inquisitively" || combined_search.includes("questioning") || combined_search.includes("inquisitive") || combined_search.includes("asking")) {
+    cues.is_questioning = true;
   }
 
   return cues;
@@ -173,6 +177,8 @@ function build_directorial_style_for_dialogue(dialogue_text, speaker_name, speak
     cadence = "hesitant, unsteady rhythm";
   } else if (cues.is_urgent) {
     cadence = "rapid, breathless cadence";
+  } else if (cues.is_questioning) {
+    cadence = "inquisitive cadence with rising terminal inflection";
   } else if (profile.voiceProfile && /ceremonial/i.test(profile.voiceProfile)) {
     cadence = "ceremonial, rhythmic cadence";
   }
@@ -203,6 +209,8 @@ function build_directorial_style_for_dialogue(dialogue_text, speaker_name, speak
     vocal_technique = "sharp staccato emphasis and projected volume";
   } else if (cues.is_soft) {
     vocal_technique = "soft attack, resonant and subdued projection";
+  } else if (cues.is_questioning) {
+    vocal_technique = "rising terminal pitch inflection";
   } else if (profile.voiceProfile && /compressed/i.test(profile.voiceProfile)) {
     vocal_technique = "compressed timbre with procedural diction";
   }
@@ -221,6 +229,8 @@ function build_directorial_style_for_dialogue(dialogue_text, speaker_name, speak
     rich_emotion = "gentle reverent calm";
   } else if (cues.is_urgent) {
     rich_emotion = "pressing urgency";
+  } else if (cues.is_questioning) {
+    rich_emotion = "curious, questioning delivery";
   } else if (profile.currentEmotion) {
     rich_emotion = profile.currentEmotion;
   }
@@ -240,6 +250,8 @@ function build_directorial_style_for_dialogue(dialogue_text, speaker_name, speak
     direction = "Soft, gentle delivery with quiet reverence.";
   } else if (cues.is_harsh) {
     direction = "Sharp, commanding delivery with hardened edge.";
+  } else if (cues.is_questioning) {
+    direction = "Inquisitive, questioning delivery with slight upward inflection.";
   } else {
     direction = `${rich_emotion.charAt(0).toUpperCase() + rich_emotion.slice(1)}, ${pacing} conversational delivery.`;
   }
@@ -252,7 +264,7 @@ function build_directorial_style_for_dialogue(dialogue_text, speaker_name, speak
 
   return {
     direction,
-    emotion: cues.is_whisper ? "whisper" : (cues.is_flat ? "calm" : (cues.is_harsh ? "angry" : "calm")),
+    emotion: cues.is_whisper ? "whisper" : (cues.is_flat ? "calm" : (cues.is_harsh ? "angry" : (cues.is_questioning ? "questioning" : "calm"))),
     qwen_style: {
       age_range,
       gender,

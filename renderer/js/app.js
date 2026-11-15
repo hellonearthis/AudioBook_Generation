@@ -436,7 +436,7 @@ async function load_audiobook_project_by_name(project_name_string) {
         physicalAppearance: "Middle-aged gentleman with a warm presence.",
         personalityTraits: "Articulate, measured, and engaging storytelling persona.",
         isLocked: false,
-        workflowType: "design",
+        workflowType: "auk_instruct_tts",
         colorCode: "#485F86",
         designPrompt: "Character Name: Narrator\nGender: Narrator\nAge Category: Steady Narrator\nVoice Profile: A calm, professional narrator with a clear British accent, speaking at a steady, measured pace with precise enunciation.\nIdentity & Background: Experienced audiobook narrator with a steady, storytelling tone.\nPhysical Appearance: Middle-aged gentleman with a warm presence.\nPersonality Traits: Articulate, measured, and engaging storytelling persona."
       };

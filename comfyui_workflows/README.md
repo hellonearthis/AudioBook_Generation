@@ -47,10 +47,100 @@ For in-depth prompt engineering syntax, parameter guidelines, and CLI examples f
 
 ---
 
-## 3. Performance Directorial Prompts for AuK (`AuK-01` & `AuK-02`)
+## 3. Drama 3 Workflows (Zero-Shot Clone & Text-to-Speech)
+
+Drama 3 is a Mixture-of-Experts (MoE) neural speech synthesizer capable of high-fidelity zero-shot voice cloning and rich theatrical acting with native paralinguistic tag understanding.
+
+| Task | Human-Readable Canvas (`.json`) | App Backend API (`_api.json`) | Description |
+| :--- | :--- | :--- | :--- |
+| **Drama 3 Voice Clone** | Visual node graph in ComfyUI | [`drama3_voice_clone_api.json`](drama3_voice_clone_api.json) | Zero-shot voice clone with automatic Qwen3-ASR transcription of reference audio |
+| **Drama 3 Text-to-Speech** | Visual node graph in ComfyUI | [`drama3_text_to_speech_api.json`](drama3_text_to_speech_api.json) | Direct speech synthesis from text and seed without requiring reference audio |
+
+### Detailed Node Architecture Walkthrough (Voice Clone)
+
+```
+                    ┌────────────────────────────────────────┐
+                    │      Node 4: LoadAudio (Reference)     │
+                    └───────────────────┬────────────────────┘
+                                        │
+                         ┌──────────────┴──────────────┐
+                         ▼                             ▼
+         ┌───────────────────────────────┐     ┌───────────────────────────────────┐
+         │ Node 10: Qwen3ASRTranscribe   │     │    Node 3: Drama3CodecLoader      │
+         │ (uses Node 9: Qwen3ASRLoader) │     │    (drama3_codec.safetensors)     │
+         └───────────────┬───────────────┘     └─────────────────┬─────────────────┘
+                         │                                       │
+                         └──────────────┬────────────────────────┘
+                                        ▼
+                        ┌────────────────────────────────┐
+                        │    Node 5: Drama3EncodeVoice   │
+                        │    (Compiles voice0 latent)    │
+                        └───────────────┬────────────────┘
+                                        │
+     ┌────────────────────────────┐     │
+     │  Node 2: Drama3Loader      │     │
+     │ (drama3_fp8experts_bf16)   │     │
+     └──────────────┬─────────────┘     │
+                    └───────────┬───────┘
+                                ▼
+                ┌────────────────────────────────┐
+                │   Node 6: Drama3Generate       │
+                │   - Target dialogue text       │
+                │   - Seed, temperature, top-p   │
+                │   - Expressive tags ([sighs])  │
+                └───────────────┬────────────────┘
+                                ▼
+                ┌────────────────────────────────┐
+                │   Node 7: Drama3Decode         │
+                │   - Shorten long pauses        │
+                │   - 44.1/48kHz waveform rebuild│
+                └───────────────┬────────────────┘
+                                ▼
+                ┌────────────────────────────────┐
+                │   Node 8: SaveAudio            │
+                │   - take/line_X_take_Y.wav     │
+                └────────────────────────────────┘
+```
+
+1. **Node `4` (`LoadAudio`)**: Reads the staged reference audio clip (`.wav`, `.mp3`, `.flac`) from ComfyUI's `input/` folder.
+2. **Nodes `9` & `10` (`Qwen3ASRLoader` & `Qwen3ASRTranscribe`)**: Uses `qwen3_asr_1.7b_bf16.safetensors` to transcribe the reference audio into text with zero human intervention. This acoustic-to-phonetic alignment allows Drama 3 to map speech sounds accurately to words.
+3. **Node `3` (`Drama3CodecLoader`)**: Loads `drama3_codec.safetensors` for discrete speech token encoding and decoding.
+4. **Node `5` (`Drama3EncodeVoice`)**: Combines the audio waveform, the transcribed text, and the neural codec into a compact `voice0` latent embedding.
+5. **Node `2` (`Drama3Loader`)**: Loads `drama3_fp8experts_bf16.safetensors` with `experts: "in RAM"` for minimal GPU VRAM consumption while keeping MoE routing fast.
+6. **Node `6` (`Drama3Generate`)**: The core MoE transformer that generates speech tokens conditioned on the `voice0` latent, target dialogue, random seed, and sampling temperature.
+7. **Node `7` (`Drama3Decode`)**: Decodes speech codes back into high-fidelity PCM audio with `shorten_long_pauses: true` to prevent dead space between sentences.
+8. **Node `8` (`SaveAudio`)**: Writes the finalized audio take to the project's `takes/` subfolder.
+
+### Native Expressive Acoustic Cues in Text
+
+Unlike models that require separate secondary emotion prompts, Drama 3 natively recognizes bracketed nonverbal vocal tags embedded directly in the spoken text string:
+* `[laughs]` or `[giggles]`: Injects natural laughter or chuckle into the phrase.
+* `[sighs]`: Prepends or inserts an audible respiratory sigh.
+* `[whispers]`: Drops vocal cords into a quiet, breathy register.
+* `[yawns]`: Stretches vowels with tired acoustic resonance.
+* `[screams]` or `[gasps]`: Injects sudden vocal tension and sharp respiratory intake.
+
+*Example:*
+```text
+"Hello there! [laughs] I certainly didn't expect to see you here today. [sighs] It has been a rather exhausting morning."
+```
+
+### Automatic Memory Management & Expert Cache Eviction
+
+Drama 3 maintains an in-memory expert cache during inference (~902 experts / ~2.6 GiB). Over successive generations or when alternating between AuK and Drama 3, this cache can fragment VRAM:
+* **Model Family Swap Eviction**: The application tracks active workflow families (`"drama3"`, `"auk"`, `"qwen"`). Whenever the queue switches engines, it automatically dispatches `POST /free` with `{"unload_models": true, "free_memory": true}` to ensure clean VRAM handoff.
+* **Batch Run Threshold Cleanup**: Every 5 consecutive Drama 3 generations (`DRAMA3_EXPERT_CACHE_CLEANUP_THRESHOLD = 5`), the background queue issues an automated memory flush to purge expert cache buildup.
+
+---
+
+## 4. Performance Directorial Prompts for AuK (`AuK-01` & `AuK-02`)
 
 AuK accepts an explicit **Secondary Prompt** (instruction text) alongside the primary dialogue text and reference audio. To capture theatrical subtext, the app's performance direction compiler automatically synthesizes multi-dimensional acting directives into the secondary prompt:
 
+*   **Default System — Paralinguistic Cues in Natural Language**: When script lines contain inline vocal tags like `[laughs]`, `[sighs]`, `[whispers]`, `[giggles]`, `[yawns]`, `[screams]`, `[gasps]`, or `[coughs]`, the default system automatically:
+    1. Sanitizes the primary dialogue string (stripping brackets and tokens so AuK never pronounces tags or glitches).
+    2. Translates the cues into natural language acting descriptors (e.g. `laughing with an amused chuckle`, `taking a heavy, audible sigh`, `in a hushed, breathy whisper`).
+    3. Injects them directly into the secondary directorial instruction at the generation stage.
 *   **Subtext Shading**: Formats surface reading shaded by underlying emotion (e.g. `Surface delivery is steady (calm), with underlying suppressed furious subtext (seething, venomous fury)`).
 *   **Acoustic Proximity**: Directs vocal projection based on addressee and distance (`intimate` [close whisper with breathiness], `conversational`, `projected` [across distance / shouting]).
 *   **Word-Level Stress**: Instructs targeted emphasis for 0–2 critical words (`emphasizing the word(s) 'you'`).

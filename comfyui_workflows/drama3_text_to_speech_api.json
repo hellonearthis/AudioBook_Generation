@@ -1,0 +1,74 @@
+{
+  "2": {
+    "inputs": {
+      "model_name": "drama3_fp8experts_bf16.safetensors",
+      "experts": "in RAM",
+      "expert_cache_gb": 0,
+      "second_gpu": "none",
+      "split_layer": 0
+    },
+    "class_type": "Drama3Loader",
+    "_meta": {
+      "title": "Load Drama 3"
+    }
+  },
+  "3": {
+    "inputs": {
+      "codec_name": "drama3_codec.safetensors"
+    },
+    "class_type": "Drama3CodecLoader",
+    "_meta": {
+      "title": "Load Drama 3 Codec"
+    }
+  },
+  "4": {
+    "inputs": {
+      "text": "Hello there! This is Drama 3 speaking without a reference voice. [laughs] Every seed picks a different voice, so if you like this one, keep the seed.",
+      "seed": 1,
+      "temperature": 1,
+      "top_p": 0.9,
+      "top_k": 0,
+      "max_frames": 600,
+      "split_long_text": true,
+      "speakers": "one take per line",
+      "model": [
+        "2",
+        0
+      ]
+    },
+    "class_type": "Drama3Generate",
+    "_meta": {
+      "title": "Drama 3 Generate"
+    }
+  },
+  "5": {
+    "inputs": {
+      "shorten_long_pauses": true,
+      "codec": [
+        "3",
+        0
+      ],
+      "codes": [
+        "4",
+        0
+      ]
+    },
+    "class_type": "Drama3Decode",
+    "_meta": {
+      "title": "Drama 3 Decode"
+    }
+  },
+  "6": {
+    "inputs": {
+      "filename_prefix": "drama3/drama3_tts",
+      "audio": [
+        "5",
+        0
+      ]
+    },
+    "class_type": "SaveAudio",
+    "_meta": {
+      "title": "Save Audio (FLAC) (DEPRECATED)"
+    }
+  }
+}

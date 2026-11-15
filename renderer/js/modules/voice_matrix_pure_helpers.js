@@ -187,29 +187,30 @@ function resolve_relationship_state_at_position(relationships_list, char_a_name,
  * WHY: Provides deterministic color generation for dynamic timeline lanes.
  */
 function hsl_to_hex_color(hue_degrees, saturation_percent, lightness_percent) {
-  const s = saturation_percent / 100;
-  const l = lightness_percent / 100;
-  const c = (1 - Math.abs(2 * l - 1)) * s;
-  const x = c * (1 - Math.abs(((hue_degrees / 60) % 2) - 1));
-  const m = l - c / 2;
-  let r = 0, g = 0, b = 0;
+  const normalized_saturation = saturation_percent / 100;
+  const normalized_lightness = lightness_percent / 100;
+  const chroma_value = (1 - Math.abs(2 * normalized_lightness - 1)) * normalized_saturation;
+  const intermediate_x_value = chroma_value * (1 - Math.abs(((hue_degrees / 60) % 2) - 1));
+  const lightness_match_offset = normalized_lightness - chroma_value / 2;
+  let red_channel = 0, green_channel = 0, blue_channel = 0;
 
   if (hue_degrees >= 0 && hue_degrees < 60) {
-    r = c; g = x; b = 0;
+    red_channel = chroma_value; green_channel = intermediate_x_value; blue_channel = 0;
   } else if (hue_degrees >= 60 && hue_degrees < 120) {
-    r = x; g = c; b = 0;
+    red_channel = intermediate_x_value; green_channel = chroma_value; blue_channel = 0;
   } else if (hue_degrees >= 120 && hue_degrees < 180) {
-    r = 0; g = c; b = x;
+    red_channel = 0; green_channel = chroma_value; blue_channel = intermediate_x_value;
   } else if (hue_degrees >= 180 && hue_degrees < 240) {
-    r = 0; g = x; b = c;
+    red_channel = 0; green_channel = intermediate_x_value; blue_channel = chroma_value;
   } else if (hue_degrees >= 240 && hue_degrees < 300) {
-    r = x; g = 0; b = c;
+    red_channel = intermediate_x_value; green_channel = 0; blue_channel = chroma_value;
   } else {
-    r = c; g = 0; b = x;
+    red_channel = chroma_value; green_channel = 0; blue_channel = intermediate_x_value;
   }
 
-  const to_hex = (channel) => Math.round((channel + m) * 255).toString(16).padStart(2, "0");
-  return `#${to_hex(r)}${to_hex(g)}${to_hex(b)}`;
+  const format_channel_to_two_digit_hex = (channel_intensity) =>
+    Math.round((channel_intensity + lightness_match_offset) * 255).toString(16).padStart(2, "0");
+  return `#${format_channel_to_two_digit_hex(red_channel)}${format_channel_to_two_digit_hex(green_channel)}${format_channel_to_two_digit_hex(blue_channel)}`;
 }
 
 /**
@@ -302,8 +303,30 @@ function format_general_metadata_field_to_string(metadata_field_value) {
 function format_character_timbre_card_inner_html(template_context_configuration) {
   const character_name_string = template_context_configuration.character_name_string;
   const character_timbre_details = template_context_configuration.character_timbre_details || {};
-  const is_auk_clone_mode = Boolean(template_context_configuration.is_auk_clone_mode);
-  const is_auk_design_mode = Boolean(template_context_configuration.is_auk_design_mode);
+  const current_workflow_type = character_timbre_details.workflowType || "";
+  const current_synthesis_mode = character_timbre_details.synthesisMode || "";
+
+  const is_drama3_clone_mode = Boolean(
+    template_context_configuration.is_drama3_clone_mode ||
+    current_workflow_type === "drama3_voice_clone" ||
+    current_synthesis_mode === "drama3_clone"
+  );
+  const is_drama3_tts_mode = Boolean(
+    template_context_configuration.is_drama3_tts_mode ||
+    current_workflow_type === "drama3_tts" ||
+    current_synthesis_mode === "drama3_tts"
+  );
+  const is_auk_clone_mode = Boolean(
+    !is_drama3_clone_mode && !is_drama3_tts_mode &&
+    (template_context_configuration.is_auk_clone_mode ||
+     current_workflow_type === "auk_voice_clone" ||
+     current_synthesis_mode === "auk_clone")
+  );
+  const is_auk_design_mode = Boolean(
+    !is_drama3_clone_mode && !is_drama3_tts_mode && !is_auk_clone_mode
+  );
+  const is_clone_engine = is_auk_clone_mode || is_drama3_clone_mode;
+
   const has_reference_audio = Boolean(template_context_configuration.has_reference_audio);
   const reference_audio_file_path = template_context_configuration.reference_audio_file_path || "";
   const reference_audio_filename = template_context_configuration.reference_audio_filename || "";
@@ -352,6 +375,8 @@ function format_character_timbre_card_inner_html(template_context_configuration)
       <span class="character_meta_badge">${character_timbre_details.age || 'Adult'}</span>
       ${is_auk_clone_mode && has_reference_audio ? `<span class="character_meta_badge text-neon-blue border-cyan-glow">AuK Voice Clone</span>` : ""}
       ${is_auk_design_mode ? `<span class="character_meta_badge text-neon-blue border-cyan-glow">AuK Voice Design</span>` : ""}
+      ${is_drama3_clone_mode && has_reference_audio ? `<span class="character_meta_badge text-purple border-purple-glow">Drama 3 Clone</span>` : ""}
+      ${is_drama3_tts_mode ? `<span class="character_meta_badge text-purple border-purple-glow">Drama 3 TTS</span>` : ""}
       ${character_timbre_details.anchorFilePath ? `<span class="character_meta_badge text-gold border-gold-glow" title="Master voice anchor locked in">🔒 Anchor Locked</span>` : ""}
     </div>
 
@@ -398,9 +423,11 @@ function format_character_timbre_card_inner_html(template_context_configuration)
 
         <div class="form_input_group mb-0 flex-1" style="min-width: 120px;">
           <label class="form_input_label text-10 text-muted mb-4">Voice Engine</label>
-          <select class="form_text_field w-100 text-11 bg-input-glass" style="height: 34px; padding: 4px 8px;" onchange="modify_character_workflow_type('${escaped_character_name}', this.value)" title="AuK TTS voice generation engine workflow">
-            <option value="auk_instruct_tts" ${(!character_timbre_details.workflowType || character_timbre_details.workflowType === 'auk_instruct_tts' || character_timbre_details.workflowType === 'design' || character_timbre_details.workflowType === 'custom') ? 'selected' : ''}>🎙️ AuK Voice Design</option>
-            <option value="auk_voice_clone" ${character_timbre_details.workflowType === 'auk_voice_clone' ? 'selected' : ''}>🧬 AuK Voice Clone</option>
+          <select class="form_text_field w-100 text-11 bg-input-glass" style="height: 34px; padding: 4px 8px;" onchange="modify_character_workflow_type('${escaped_character_name}', this.value)" title="Voice generation engine workflow">
+            <option value="auk_instruct_tts" ${is_auk_design_mode ? 'selected' : ''}>🎙️ AuK Voice Design</option>
+            <option value="auk_voice_clone" ${is_auk_clone_mode ? 'selected' : ''}>🧬 AuK Voice Clone</option>
+            <option value="drama3_voice_clone" ${is_drama3_clone_mode ? 'selected' : ''}>🧬 Drama 3 Voice Clone (Qwen3-ASR)</option>
+            <option value="drama3_tts" ${is_drama3_tts_mode ? 'selected' : ''}>🎭 Drama 3 Text-to-Speech</option>
           </select>
         </div>
       </div>
@@ -484,17 +511,23 @@ function format_character_timbre_card_inner_html(template_context_configuration)
       <div class="form_input_group mb-0 mt-15 pt-10 border-top-glass">
         <div class="d-flex justify-content-between align-items-center mb-10 flex-wrap gap-6">
           <h4 class="font-display text-11 font-semibold text-gold" style="margin: 0;">🧪 TESTING & VOICE SYNTHESIS</h4>
-          <div class="d-flex gap-4" style="background: rgba(0,0,0,0.3); padding: 2px 4px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.08);">
+          <div class="d-flex gap-4 flex-wrap" style="background: rgba(0,0,0,0.3); padding: 2px 4px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.08);">
             <button type="button" class="cyber_btn ${is_auk_design_mode ? 'btn_primary text-gold border-gold-glow font-semibold' : 'btn_secondary text-muted'} text-10 p-2-6" onclick="set_character_synthesis_mode('${escaped_character_name}', 'auk_design')" title="Design character voice from text description and seed using AuK Instruct-TTS">
-              🎙️ AuK Voice Design
+              🎙️ AuK Design
             </button>
             <button type="button" class="cyber_btn ${is_auk_clone_mode ? 'btn_primary text-gold border-gold-glow font-semibold' : 'btn_secondary text-muted'} text-10 p-2-6" onclick="set_character_synthesis_mode('${escaped_character_name}', 'auk_clone')" title="Clone character voice from loaded reference audio file using AuK Zero-Shot">
-              🧬 AuK Voice Clone
+              🧬 AuK Clone
+            </button>
+            <button type="button" class="cyber_btn ${is_drama3_clone_mode ? 'btn_primary text-gold border-gold-glow font-semibold' : 'btn_secondary text-muted'} text-10 p-2-6" onclick="set_character_synthesis_mode('${escaped_character_name}', 'drama3_clone')" title="Clone voice with Drama 3 using Qwen3-ASR transcription and reference audio">
+              🧬 Drama 3 Clone
+            </button>
+            <button type="button" class="cyber_btn ${is_drama3_tts_mode ? 'btn_primary text-gold border-gold-glow font-semibold' : 'btn_secondary text-muted'} text-10 p-2-6" onclick="set_character_synthesis_mode('${escaped_character_name}', 'drama3_tts')" title="Generate speech using Drama 3 with seed-conditioned vocal style">
+              🎭 Drama 3 TTS
             </button>
           </div>
         </div>
         
-        ${is_auk_clone_mode ? `
+        ${is_clone_engine ? `
           <div class="form_input_group mb-10 d-flex flex-column gap-6 p-8 border-radius-4" style="background: rgba(0, 200, 255, 0.05); border: 1px dashed rgba(0, 200, 255, 0.35);">
             ${has_reference_audio ? `
               <div class="d-flex align-items-center justify-content-between gap-8">
@@ -506,16 +539,16 @@ function format_character_timbre_card_inner_html(template_context_configuration)
               </div>
               <audio controls src="${reference_audio_src_url}" class="w-100 mt-4 mb-2" style="height: 24px;"></audio>
               <div class="d-flex align-items-center justify-content-between">
-                <span class="text-9 text-neon-blue">✨ AuK Zero-Shot Voice Clone active</span>
+                <span class="text-9 text-neon-blue">✨ ${is_drama3_clone_mode ? 'Drama 3 Zero-Shot Voice Clone (Qwen3-ASR)' : 'AuK Zero-Shot Voice Clone'} active</span>
                 <span class="text-9 text-muted">${reference_audio_extension} Source</span>
               </div>
             ` : `
               <div class="d-flex flex-column align-items-center justify-content-center gap-6 p-4 text-center">
-                <span class="text-11 text-muted">No voice recording loaded for AuK clone</span>
+                <span class="text-11 text-muted">No voice recording loaded for ${is_drama3_clone_mode ? 'Drama 3' : 'AuK'} clone</span>
                 <button type="button" class="cyber_btn btn_primary text-11 p-6-12 border-cyan-glow" onclick="trigger_character_reference_audio_load('${escaped_character_name}')" title="Open file browser to select reference voice recording">
                   📂 Load Voice Audio File (.wav, .mp3, .flac)
                 </button>
-                <span class="text-9 text-muted">AuK ComfyUI workflow will clone this vocal identity into test phrases and book dialogue.</span>
+                <span class="text-9 text-muted">${is_drama3_clone_mode ? 'Drama 3 ComfyUI workflow will clone this vocal identity with Qwen3-ASR.' : 'AuK ComfyUI workflow will clone this vocal identity into test phrases and book dialogue.'}</span>
               </div>
             `}
           </div>
@@ -523,7 +556,7 @@ function format_character_timbre_card_inner_html(template_context_configuration)
           <div class="form_input_group mb-10 d-flex align-items-center gap-10 flex-wrap flex-row" style="align-content: flex-start;">
             <input type="number" id="test_seed_${character_name_string}" value="${character_timbre_details.seed || Math.floor(Math.random() * 90000) + 10000}" class="form_text_field flex-1 text-11 bg-input-glass" onchange="modify_character_voice_synthesis_seed('${escaped_character_name}', this.value)" title="Numerical randomization seed controlling vocal timbre contours">
             <button class="cyber_btn btn_secondary text-11 p-0 p-4-8" onclick="trigger_randomized_voice_seed_generation('${escaped_character_name}')" title="Randomize Seed">🎲</button>
-            <label class="form_input_label text-10 text-muted" style="margin: 0; white-space: nowrap;">Voice Seed (AuK Instruct)</label>
+            <label class="form_input_label text-10 text-muted" style="margin: 0; white-space: nowrap;">Voice Seed (${is_drama3_tts_mode ? 'Drama 3 TTS' : 'AuK Instruct'})</label>
           </div>
         `}
         
@@ -545,8 +578,8 @@ function format_character_timbre_card_inner_html(template_context_configuration)
           </div>
         </div>
         
-        <button class="cyber_btn btn_primary w-100 text-11 p-6 mb-10" onclick="trigger_character_voice_test('${escaped_character_name}')" title="${is_auk_clone_mode ? 'Generates a test clip using AuK Zero-Shot Voice Clone from the loaded reference audio.' : 'Generates a test clip using AuK Instruct-TTS voice design from the voice profile text.'}">
-          ${is_auk_clone_mode ? '🧬 Generate Test Phrase (AuK Clone)' : '🎙️ Generate Test Phrase (AuK Voice Design)'}
+        <button class="cyber_btn btn_primary w-100 text-11 p-6 mb-10" onclick="trigger_character_voice_test('${escaped_character_name}')" title="${is_clone_engine ? ('Generates a test clip using ' + (is_drama3_clone_mode ? 'Drama 3' : 'AuK') + ' Zero-Shot Voice Clone from the loaded reference audio.') : ('Generates a test clip using ' + (is_drama3_tts_mode ? 'Drama 3' : 'AuK') + ' TTS from seed and text.')}">
+          ${is_drama3_clone_mode ? '🧬 Generate Test Phrase (Drama 3 Clone)' : (is_drama3_tts_mode ? '🎭 Generate Test Phrase (Drama 3 TTS)' : (is_auk_clone_mode ? '🧬 Generate Test Phrase (AuK Clone)' : '🎙️ Generate Test Phrase (AuK Voice Design)'))}
         </button>
         
         <div id="test_audio_container_${character_name_string}" class="d-flex flex-column gap-6">

@@ -96,4 +96,37 @@ describe("Directorial Staging & Speech Tag Harvester", () => {
     // Narrator line 2 remains completely intact!
     expect(enriched[2].text).toBe("she said. Her voice was flat, clipped by the environmental seal of her collar.");
   });
+
+  test("harvests questioning tone from succeeding line when dialogue has no question mark and uses single quotes", () => {
+    const scriptSegments = [
+      {
+        index_position: 0,
+        type: "dialogue",
+        speaker: "Barman",
+        text: "'other round'"
+      },
+      {
+        index_position: 1,
+        type: "narrator",
+        speaker: "Narrator",
+        text: "the bar man asked in a questioning tone"
+      }
+    ];
+
+    const voiceMapping = {
+      "Barman": {
+        voice: "Eric",
+        age: "Adult",
+        gender: "Male",
+        traits: "gruff and tired"
+      }
+    };
+
+    const enriched = enrich_script_segments_with_directorial_staging(scriptSegments, voiceMapping, []);
+    const barmanLine = enriched[0];
+
+    expect(barmanLine.direction).toMatch(/questioning tone/i);
+    expect(barmanLine.qwen_style.cadence).toMatch(/rising terminal inflection/i);
+    expect(barmanLine.qwen_style.vocal_technique).toMatch(/rising terminal pitch inflection/i);
+  });
 });

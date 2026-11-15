@@ -280,6 +280,10 @@ function format_screenplay_card_inner_html(template_context_configuration) {
         <span class="qwen_label_prefix">[Emotion]:</span>
         <span>${format_inline_qwen_style_input_html(segment_index_counter, active_qwen_style_configuration_object.rich_emotion, 'Primary emotional state', 'rich_emotion')}.</span>
       </div>
+      <div class="qwen_section_row">
+        <span class="qwen_label_prefix">[Director Note]:</span>
+        <input type="text" class="inline_qwen_input" style="width: 72%; text-align: left;" value="${escape_html_attribute_or_text(active_script_segment_item.directorNoteFromHuman || active_script_segment_item.director_notes || active_script_segment_item.director_note || active_script_segment_item.notes || '')}" placeholder="Optional acting note / subtext (e.g. spoken with amused banter)" onchange="handle_card_director_note_modification_event(${segment_index_counter}, this.value)" title="Direct acting guidance or subtext note injected directly into AuK's natural language prompt" />
+      </div>
     </div>
 
     <div class="screenplay_card_actions_bar">

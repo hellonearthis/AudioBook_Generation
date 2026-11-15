@@ -59,13 +59,38 @@ const {
 const {
   format_natural_auk_voice_description,
   transform_simple_emotion_label_into_rich_description_string,
-  assemble_directorial_speech_prompt_blocks
+  assemble_directorial_speech_prompt_blocks,
+  extract_and_translate_paralinguistic_cues
 } = require("./audio_prompt_formatter");
 
 let audio_generation_task_queue = [];
 let audio_generation_queue_is_processing = false;
 let cached_comfyui_base_directory_path = null;
 let last_known_comfyui_endpoint_url = "http://127.0.0.1:8188";
+let last_executed_workflow_family = null;
+let consecutive_drama3_generation_count = 0;
+const DRAMA3_EXPERT_CACHE_CLEANUP_THRESHOLD = 5;
+
+/**
+ * WHAT: Identifies the underlying model family of a workflow type identifier.
+ * WHY: Drama 3, AuK, and Qwen utilize distinct model memory layouts; detecting transitions allows targeted VRAM eviction.
+ * 
+ * @param {string} workflow_type - The workflow identifier string (e.g. "drama3_voice_clone", "auk_instruct_tts").
+ * @returns {"drama3" | "auk" | "qwen"} The corresponding workflow family.
+ */
+function get_workflow_family(workflow_type) {
+  if (!workflow_type || typeof workflow_type !== "string") {
+    return "auk";
+  }
+  const normalized_type = workflow_type.toLowerCase();
+  if (normalized_type.startsWith("drama3")) {
+    return "drama3";
+  }
+  if (normalized_type.startsWith("qwen")) {
+    return "qwen";
+  }
+  return "auk";
+}
 
 // WHAT: In-memory cache for parsed ComfyUI workflow JSON structures.
 // WHY: Eliminates synchronous disk reads (fs.readFileSync) and JSON.parse overhead
@@ -323,6 +348,8 @@ async function execute_sequential_generation_queue(getMainWindow) {
 
   if (audio_generation_task_queue.length === 0) {
     audio_generation_queue_is_processing = false;
+    consecutive_drama3_generation_count = 0;
+    last_executed_workflow_family = null;
     await release_comfyui_vram();
     return;
   }
@@ -400,9 +427,9 @@ async function execute_sequential_generation_queue(getMainWindow) {
 
     let active_workflow_type = cell_override_mapping.workflowType || "inherit";
     if (active_workflow_type === "inherit" || active_workflow_type === "custom" || active_workflow_type === "design") {
-      // WHAT: Pure AuK Engine Routing:
-      // If a reference audio or anchor WAV exists, route to AuK Zero-Shot Voice Clone.
-      // Otherwise, route to AuK Instruct-TTS (AuK Voice Design from text prompt + seed).
+      // WHAT: Multi-Engine Workflow Routing:
+      // If a reference audio or anchor WAV exists, route to Voice Clone.
+      // Otherwise, route to Instruct-TTS or Text-to-Speech.
       const has_reference_or_anchor = Boolean(
         global_character_mapping.anchorFilePath ||
         global_character_mapping.voice?.reference_audio ||
@@ -410,7 +437,11 @@ async function execute_sequential_generation_queue(getMainWindow) {
         cell_override_mapping.referenceAudioPath
       );
 
-      if (global_character_mapping.workflowType === "auk_voice_clone" || global_character_mapping.synthesisMode === "auk_clone") {
+      if (global_character_mapping.workflowType === "drama3_voice_clone" || global_character_mapping.synthesisMode === "drama3_clone") {
+        active_workflow_type = "drama3_voice_clone";
+      } else if (global_character_mapping.workflowType === "drama3_tts" || global_character_mapping.synthesisMode === "drama3_tts") {
+        active_workflow_type = "drama3_tts";
+      } else if (global_character_mapping.workflowType === "auk_voice_clone" || global_character_mapping.synthesisMode === "auk_clone") {
         active_workflow_type = "auk_voice_clone";
       } else if (global_character_mapping.workflowType === "auk_instruct_tts" || global_character_mapping.synthesisMode === "auk_design") {
         active_workflow_type = "auk_instruct_tts";
@@ -419,6 +450,17 @@ async function execute_sequential_generation_queue(getMainWindow) {
       } else {
         active_workflow_type = "auk_instruct_tts";
       }
+    }
+
+    // WHAT: Handle generic drama3 alias
+    if (active_workflow_type === "drama3") {
+      const has_reference_or_anchor = Boolean(
+        global_character_mapping.anchorFilePath ||
+        global_character_mapping.voice?.reference_audio ||
+        global_character_mapping.referenceAudioPath ||
+        cell_override_mapping.referenceAudioPath
+      );
+      active_workflow_type = has_reference_or_anchor ? "drama3_voice_clone" : "drama3_tts";
     }
 
     // WHAT: Normalize legacy workflow aliases to pure AuK workflows
@@ -433,13 +475,40 @@ async function execute_sequential_generation_queue(getMainWindow) {
     }
 
     let workflow_filename;
-    if (active_workflow_type === "auk_voice_clone" || active_workflow_type === "auk_clone" || active_workflow_type === "clone") {
+    if (active_workflow_type === "drama3_voice_clone" || active_workflow_type === "drama3_clone") {
+      active_workflow_type = "drama3_voice_clone";
+      workflow_filename = "drama3_voice_clone_api.json";
+    } else if (active_workflow_type === "drama3_tts" || active_workflow_type === "drama3_text_to_speech" || active_workflow_type === "drama3_design") {
+      active_workflow_type = "drama3_tts";
+      workflow_filename = "drama3_text_to_speech_api.json";
+    } else if (active_workflow_type === "auk_voice_clone" || active_workflow_type === "auk_clone" || active_workflow_type === "clone") {
       active_workflow_type = "auk_voice_clone";
       workflow_filename = "AuK-02-Voice-Clone_api.json";
     } else {
       active_workflow_type = "auk_instruct_tts";
       workflow_filename = "AuK-01-Instruct-TTS_api.json";
     }
+
+    const current_workflow_family = get_workflow_family(active_workflow_type);
+
+    // WHAT: Model Family Swap VRAM Cleanup & Drama3 Expert Cache Management.
+    // WHY: Drama3 expert cache (~2.6 GiB) and AuK weights cannot coexist comfortably on GPUs with constrained VRAM.
+    // Swapping model families or running >5 consecutive Drama3 tasks triggers proactive VRAM release via POST /free.
+    if (last_executed_workflow_family && last_executed_workflow_family !== current_workflow_family) {
+      console.log(`[VRAM Cleanup] Model family swap detected: ${last_executed_workflow_family} -> ${current_workflow_family}. Evicting idle VRAM...`);
+      await release_comfyui_vram(current_active_task.comfyui_api_url_address, true);
+      consecutive_drama3_generation_count = 0;
+    } else if (current_workflow_family === "drama3") {
+      consecutive_drama3_generation_count += 1;
+      if (consecutive_drama3_generation_count > DRAMA3_EXPERT_CACHE_CLEANUP_THRESHOLD) {
+        console.log(`[VRAM Cleanup] Drama3 consecutive batch threshold (${DRAMA3_EXPERT_CACHE_CLEANUP_THRESHOLD}) reached. Evicting expert cache fragmentation...`);
+        await release_comfyui_vram(current_active_task.comfyui_api_url_address, true);
+        consecutive_drama3_generation_count = 0;
+      }
+    } else {
+      consecutive_drama3_generation_count = 0;
+    }
+    last_executed_workflow_family = current_workflow_family;
     const workflow_template_absolute_path = path_library.join(__dirname, "..", "comfyui_workflows", workflow_filename);
 
     const comfyui_workflow_nodes_payload = get_cloned_workflow_template(workflow_template_absolute_path);
@@ -469,7 +538,20 @@ async function execute_sequential_generation_queue(getMainWindow) {
     let active_emotional_state = current_active_task.script_segment_data.emotion || "neutral";
     let active_acting_style = "natural narrator";
 
-    const raw_segment_intent = (current_active_task.script_segment_data.intent || "").trim();
+    const raw_director_note = (
+      current_active_task.script_segment_data.directorNoteFromHuman ||
+      current_active_task.script_segment_data.director_notes ||
+      current_active_task.script_segment_data.director_note ||
+      current_active_task.script_segment_data.delivery?.directorNote ||
+      current_active_task.script_segment_data.notes ||
+      ""
+    ).trim();
+
+    const raw_segment_intent = (
+      current_active_task.script_segment_data.intent ||
+      raw_director_note ||
+      ""
+    ).trim();
     const raw_segment_energy = typeof current_active_task.script_segment_data.energy === "number"
       ? current_active_task.script_segment_data.energy
       : 1.0;
@@ -927,29 +1009,37 @@ async function execute_sequential_generation_queue(getMainWindow) {
       const adjusted_intensity = Math.min(1.0, Math.max(0.1, raw_intensity * (raw_segment_energy || 1.0)));
       const raw_line_direction = segment_render_block.instruction || 
                                  current_active_task.script_segment_data.direction || 
-                                 current_active_task.script_segment_data.delivery?.instruction || "";
+                                 current_active_task.script_segment_data.delivery?.instruction || 
+                                 current_active_task.script_segment_data.qwen_style?.rich_emotion || "";
+
+      // WHAT: Extract inline paralinguistic cues and sanitize dialogue text for AuK.
+      // WHY: AuK takes clean spoken text in primary and rich natural language delivery in secondary.
+      const paralinguistic_result = extract_and_translate_paralinguistic_cues(phonetically_conditioned_dialogue_text);
+      const sanitized_dialogue_text = paralinguistic_result.sanitized_dialogue_text || phonetically_conditioned_dialogue_text;
 
       const auk_instruction = build_auk_clone_instruction({
         direction: raw_line_direction,
+        director_note: raw_director_note,
         emotion: active_emotional_state || "neutral",
         intensity_value: adjusted_intensity,
         expression: raw_expression,
         intent: raw_segment_intent,
         inject_breath: inject_breath_flag,
-        dialogue_text: phonetically_conditioned_dialogue_text
+        dialogue_text: sanitized_dialogue_text,
+        additional_cues: paralinguistic_result.descriptive_performance_cues
       });
 
       // WHAT: Estimating duration from word count or explicit gen_seconds hint via pure calculator.
       // WHY: AuK accepts an explicit generation duration hint to ensure correct speech cadence.
       //      ComfyUI AuK docs require reference + generated audio to fit within 30 seconds total.
       const estimated_seconds = compute_speech_duration_seconds({
-        target_dialogue_text,
+        target_dialogue_text: sanitized_dialogue_text,
         explicit_generation_seconds: segment_render_block.gen_seconds
       });
 
       if (comfyui_workflow_nodes_payload["3"]) {
         comfyui_workflow_nodes_payload["3"].inputs.task = "Zero-Shot TTS (Voice Clone)";
-        comfyui_workflow_nodes_payload["3"].inputs.primary = phonetically_conditioned_dialogue_text;
+        comfyui_workflow_nodes_payload["3"].inputs.primary = sanitized_dialogue_text;
         comfyui_workflow_nodes_payload["3"].inputs.secondary = auk_instruction;
         comfyui_workflow_nodes_payload["3"].inputs.seed = active_seed_value;
         comfyui_workflow_nodes_payload["3"].inputs.generation_seconds = estimated_seconds;
@@ -1033,14 +1123,135 @@ async function execute_sequential_generation_queue(getMainWindow) {
         global_character_mapping.traits ||
         "A natural, clear, and warm speaking voice";
 
-      const auk_design_secondary_instruction = format_natural_auk_voice_description(raw_auk_design_instruction);
+      // WHAT: Extract inline paralinguistic cues and sanitize dialogue text for AuK Instruct-TTS.
+      // WHY: AuK takes clean spoken text in primary and descriptive performance instruction in secondary.
+      const paralinguistic_result = extract_and_translate_paralinguistic_cues(phonetically_conditioned_dialogue_text);
+      const sanitized_dialogue_text = paralinguistic_result.sanitized_dialogue_text || phonetically_conditioned_dialogue_text;
+
+      let auk_design_secondary_instruction = format_natural_auk_voice_description(raw_auk_design_instruction);
+      if (raw_line_direction && raw_line_direction !== "default delivery" && raw_line_direction !== "calm delivery") {
+        auk_design_secondary_instruction += ` Direction: ${raw_line_direction}.`;
+      }
+      if (raw_director_note) {
+        auk_design_secondary_instruction += ` [Director: ${raw_director_note}].`;
+      }
+      if (paralinguistic_result.descriptive_performance_cues.length > 0) {
+        auk_design_secondary_instruction += ` Delivered ${paralinguistic_result.descriptive_performance_cues.join(", ")}.`;
+      }
 
       if (comfyui_workflow_nodes_payload["2"]) {
         comfyui_workflow_nodes_payload["2"].inputs.task = "Instruct TTS (Description)";
-        comfyui_workflow_nodes_payload["2"].inputs.primary = phonetically_conditioned_dialogue_text;
+        comfyui_workflow_nodes_payload["2"].inputs.primary = sanitized_dialogue_text;
         comfyui_workflow_nodes_payload["2"].inputs.secondary = auk_design_secondary_instruction;
         comfyui_workflow_nodes_payload["2"].inputs.seed = active_seed_value;
         comfyui_workflow_nodes_payload["2"].inputs.duration_mode = "Auto Estimate (TTS Recommended)";
+      }
+    } else if (active_workflow_type === "drama3_voice_clone") {
+      save_node_id_string = "8";
+
+      // WHAT: Resolving reference audio clip for Drama 3 Voice Clone.
+      let resolved_reference_audio_file_path = segment_render_block.reference_audio ||
+                                              global_character_mapping.voice?.reference_audio ||
+                                              cell_override_mapping.referenceAudioPath || 
+                                              cell_override_mapping.reference_audio_path || 
+                                              global_character_mapping.anchorFilePath ||
+                                              global_character_mapping.referenceAudioPath || 
+                                              global_character_mapping.reference_audio_path;
+
+      if (!resolved_reference_audio_file_path || !filesystem_library.existsSync(resolved_reference_audio_file_path)) {
+        const standardized_speaker_name = active_speaker_name.toLowerCase().replace(/\s+/g, "_");
+        const potential_anchor_paths = [
+          path_library.join(current_active_task.workspace_directory_path, current_active_task.project_name, "audio", "anchors", `${standardized_speaker_name}_anchor.wav`),
+          path_library.join(current_active_task.workspace_directory_path, current_active_task.project_name, "audio", "anchors", `character_voice_${standardized_speaker_name}.wav`),
+          path_library.join(current_active_task.workspace_directory_path, current_active_task.project_name, "audio", "anchors", `${standardized_speaker_name}_master.wav`)
+        ];
+        for (let path_index = 0; path_index < potential_anchor_paths.length; path_index++) {
+          const candidate_anchor_file_path = potential_anchor_paths[path_index];
+          if (filesystem_library.existsSync(candidate_anchor_file_path)) {
+            resolved_reference_audio_file_path = candidate_anchor_file_path;
+            break;
+          }
+        }
+
+        if (!resolved_reference_audio_file_path) {
+          const references_subfolder_path = path_library.join(
+            current_active_task.workspace_directory_path,
+            current_active_task.project_name,
+            "audio",
+            "references",
+            standardized_speaker_name
+          );
+          if (filesystem_library.existsSync(references_subfolder_path)) {
+            const available_reference_files = filesystem_library.readdirSync(references_subfolder_path);
+            const matching_audio_filename = available_reference_files.find(filename_candidate =>
+              filename_candidate.endsWith(".wav") || filename_candidate.endsWith(".mp3") || filename_candidate.endsWith(".flac")
+            );
+            if (matching_audio_filename) {
+              resolved_reference_audio_file_path = path_library.join(references_subfolder_path, matching_audio_filename);
+            }
+          }
+        }
+      }
+
+      if (resolved_reference_audio_file_path && filesystem_library.existsSync(resolved_reference_audio_file_path)) {
+        const reference_file_extension = path_library.extname(resolved_reference_audio_file_path) || ".wav";
+        const unique_staging_audio_filename = `drama3_ref_${Date.now()}${reference_file_extension}`;
+        const comfyui_resolved_base_directory = resolve_comfyui_base_directory();
+        const absolute_staging_path = path_library.join(comfyui_resolved_base_directory, "input", unique_staging_audio_filename);
+
+        const comfyui_input_parent_directory = path_library.dirname(absolute_staging_path);
+        if (!filesystem_library.existsSync(comfyui_input_parent_directory)) {
+          filesystem_library.mkdirSync(comfyui_input_parent_directory, { recursive: true });
+        }
+        filesystem_library.copyFileSync(resolved_reference_audio_file_path, absolute_staging_path);
+        staged_temporary_reference_audio_absolute_path = absolute_staging_path;
+
+        if (comfyui_workflow_nodes_payload["4"]) {
+          comfyui_workflow_nodes_payload["4"].inputs.audio = unique_staging_audio_filename;
+        }
+      } else {
+        throw new Error(`Drama 3 Voice Clone requires a reference audio file. Please load a voice audio file for character "${active_speaker_name}" first.`);
+      }
+
+      if (comfyui_workflow_nodes_payload["6"]) {
+        comfyui_workflow_nodes_payload["6"].inputs.text = phonetically_conditioned_dialogue_text;
+        comfyui_workflow_nodes_payload["6"].inputs.seed = active_seed_value;
+        comfyui_workflow_nodes_payload["6"].inputs.split_long_text = true;
+        comfyui_workflow_nodes_payload["6"].inputs.speakers = "one take per line";
+        if (typeof cell_override_mapping.temperature === "number") {
+          comfyui_workflow_nodes_payload["6"].inputs.temperature = cell_override_mapping.temperature;
+        }
+        if (typeof cell_override_mapping.top_p === "number") {
+          comfyui_workflow_nodes_payload["6"].inputs.top_p = cell_override_mapping.top_p;
+        }
+        if (typeof cell_override_mapping.top_k === "number") {
+          comfyui_workflow_nodes_payload["6"].inputs.top_k = cell_override_mapping.top_k;
+        }
+        if (typeof cell_override_mapping.max_frames === "number") {
+          comfyui_workflow_nodes_payload["6"].inputs.max_frames = cell_override_mapping.max_frames;
+        }
+      }
+
+    } else if (active_workflow_type === "drama3_tts") {
+      save_node_id_string = "6";
+
+      if (comfyui_workflow_nodes_payload["4"]) {
+        comfyui_workflow_nodes_payload["4"].inputs.text = phonetically_conditioned_dialogue_text;
+        comfyui_workflow_nodes_payload["4"].inputs.seed = active_seed_value;
+        comfyui_workflow_nodes_payload["4"].inputs.split_long_text = true;
+        comfyui_workflow_nodes_payload["4"].inputs.speakers = "one take per line";
+        if (typeof cell_override_mapping.temperature === "number") {
+          comfyui_workflow_nodes_payload["4"].inputs.temperature = cell_override_mapping.temperature;
+        }
+        if (typeof cell_override_mapping.top_p === "number") {
+          comfyui_workflow_nodes_payload["4"].inputs.top_p = cell_override_mapping.top_p;
+        }
+        if (typeof cell_override_mapping.top_k === "number") {
+          comfyui_workflow_nodes_payload["4"].inputs.top_k = cell_override_mapping.top_k;
+        }
+        if (typeof cell_override_mapping.max_frames === "number") {
+          comfyui_workflow_nodes_payload["4"].inputs.max_frames = cell_override_mapping.max_frames;
+        }
       }
     }
 
@@ -1274,6 +1485,8 @@ function register_audio_queue_handlers(ipcMain, getMainWindow) {
     const { workspace_directory_path, project_name } = request_arguments;
     audio_generation_task_queue = [];
     audio_generation_queue_is_processing = false;
+    consecutive_drama3_generation_count = 0;
+    last_executed_workflow_family = null;
     if (workspace_directory_path && project_name) {
       persist_queue_state_to_disk(workspace_directory_path, project_name, []);
     }
@@ -1637,5 +1850,7 @@ module.exports = {
   persist_queue_state_to_disk,
   load_persisted_queue_state,
   apply_audio_pacing_padding,
-  format_natural_auk_voice_description
+  format_natural_auk_voice_description,
+  get_workflow_family,
+  DRAMA3_EXPERT_CACHE_CLEANUP_THRESHOLD
 };

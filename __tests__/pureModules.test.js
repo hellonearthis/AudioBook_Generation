@@ -6,8 +6,15 @@ const {
 const {
   format_natural_auk_voice_description,
   transform_simple_emotion_label_into_rich_description_string,
-  assemble_directorial_speech_prompt_blocks
+  assemble_directorial_speech_prompt_blocks,
+  extract_and_translate_paralinguistic_cues,
+  clean_and_strip_dialogue_quotes
 } = require('../services/audio_prompt_formatter');
+
+const {
+  get_workflow_family,
+  DRAMA3_EXPERT_CACHE_CLEANUP_THRESHOLD
+} = require('../services/audio_queue_service');
 
 const {
   create_initial_undo_history_state,
@@ -126,6 +133,67 @@ describe('Pure Functional Architecture Modules', () => {
       expect(promptResult.compiled_emotion_block).toContain('Emotion:');
       expect(promptResult.compiled_emotion_block).toContain('deep contemplation');
       expect(promptResult.generated_qwen3_style_prompt_string).toContain('Subtext and dramatic intent: reveal hidden truth');
+    });
+
+    test('extracts inline bracketed and asterisk paralinguistic cues and translates them into natural language instructions', () => {
+      const rawText = "I knew you would come [laughs], but I honestly cannot believe it. [sighs]";
+      const parsedResult = extract_and_translate_paralinguistic_cues(rawText);
+
+      expect(parsedResult.has_paralinguistic_cues).toBe(true);
+      expect(parsedResult.sanitized_dialogue_text).toBe("I knew you would come, but I honestly cannot believe it.");
+      expect(parsedResult.extracted_cues).toEqual(["laughs", "sighs"]);
+      expect(parsedResult.descriptive_performance_cues).toEqual([
+        "laughing with an amused chuckle",
+        "taking a heavy, audible sigh"
+      ]);
+    });
+
+    test('translates whispers, yawns, screams, giggles, gasps, and compound cues', () => {
+      const rawText = "[whispers] Don't make a sound. [yawns] I am so tired. [screams]";
+      const parsedResult = extract_and_translate_paralinguistic_cues(rawText);
+
+      expect(parsedResult.sanitized_dialogue_text).toBe("Don't make a sound. I am so tired.");
+      expect(parsedResult.descriptive_performance_cues).toContain("in a hushed, breathy whisper");
+      expect(parsedResult.descriptive_performance_cues).toContain("with a drowsy, yawning cadence");
+      expect(parsedResult.descriptive_performance_cues).toContain("in an intense, projected scream");
+
+      // Asterisk cues and compound expressions
+      const asteriskText = "Wait, *laughs softly* that is hilarious [clears throat].";
+      const asteriskResult = extract_and_translate_paralinguistic_cues(asteriskText);
+      expect(asteriskResult.sanitized_dialogue_text).toBe("Wait, that is hilarious.");
+      expect(asteriskResult.descriptive_performance_cues).toContain("laughing with an amused chuckle");
+      expect(asteriskResult.descriptive_performance_cues).toContain("clearing throat deliberately before speaking");
+    });
+
+    test('handles clean dialogue without paralinguistic cues gracefully', () => {
+      const cleanText = "The road was long and winding.";
+      const parsedResult = extract_and_translate_paralinguistic_cues(cleanText);
+
+      expect(parsedResult.has_paralinguistic_cues).toBe(false);
+      expect(parsedResult.sanitized_dialogue_text).toBe("The road was long and winding.");
+      expect(parsedResult.extracted_cues).toHaveLength(0);
+      expect(parsedResult.descriptive_performance_cues).toHaveLength(0);
+    });
+
+    test('clean_and_strip_dialogue_quotes handles curly, straight, single, double, guillemets, and dash dialogue while preserving contractions', () => {
+      // Single quotes
+      expect(clean_and_strip_dialogue_quotes("'other round'")).toBe("other round");
+      // Double quotes
+      expect(clean_and_strip_dialogue_quotes('"other round"')).toBe("other round");
+      // Curly double quotes
+      expect(clean_and_strip_dialogue_quotes('“other round”')).toBe("other round");
+      // Curly single quotes
+      expect(clean_and_strip_dialogue_quotes('‘other round’')).toBe("other round");
+      // Guillemets
+      expect(clean_and_strip_dialogue_quotes('«other round»')).toBe("other round");
+      // Em-dash dialogue
+      expect(clean_and_strip_dialogue_quotes('— other round')).toBe("other round");
+      // Lack of quote marks
+      expect(clean_and_strip_dialogue_quotes('other round')).toBe("other round");
+
+      // Internal contractions preserved
+      expect(clean_and_strip_dialogue_quotes('"Don\'t do that!"')).toBe("Don't do that!");
+      expect(clean_and_strip_dialogue_quotes("“I can't believe it's happening.”")).toBe("I can't believe it's happening.");
     });
   });
 
@@ -308,6 +376,68 @@ describe('Pure Functional Architecture Modules', () => {
       expect(cardHtml).toContain('Deep articulate tone');
       expect(cardHtml).toContain('AuK Voice Design');
       expect(cardHtml).toContain('Master gamer');
+    });
+
+    test('format_character_timbre_card_inner_html renders Drama 3 Voice Clone and Drama 3 TTS options properly', () => {
+      const drama3CloneCardHtml = format_character_timbre_card_inner_html({
+        character_name_string: 'Tess',
+        character_timbre_details: {
+          gender: 'Female',
+          age: 'Adult',
+          workflowType: 'drama3_voice_clone',
+          synthesisMode: 'drama3_clone'
+        },
+        has_reference_audio: true,
+        reference_audio_file_path: '/audio/references/tess/sample.wav',
+        reference_audio_filename: 'sample.wav',
+        reference_audio_extension: 'WAV',
+        reference_audio_src_url: 'file:///audio/references/tess/sample.wav'
+      });
+
+      expect(drama3CloneCardHtml).toContain('🧬 Drama 3 Voice Clone (Qwen3-ASR)');
+      expect(drama3CloneCardHtml).toContain('Drama 3 Clone');
+      expect(drama3CloneCardHtml).toContain('Drama 3 Zero-Shot Voice Clone (Qwen3-ASR) active');
+      expect(drama3CloneCardHtml).toContain('Generate Test Phrase (Drama 3 Clone)');
+
+      const drama3TtsCardHtml = format_character_timbre_card_inner_html({
+        character_name_string: 'Robot',
+        character_timbre_details: {
+          gender: 'Synthetic',
+          age: 'Adult',
+          workflowType: 'drama3_tts',
+          synthesisMode: 'drama3_tts',
+          seed: 99887
+        },
+        has_reference_audio: false
+      });
+
+      expect(drama3TtsCardHtml).toContain('🎭 Drama 3 Text-to-Speech');
+      expect(drama3TtsCardHtml).toContain('Drama 3 TTS');
+      expect(drama3TtsCardHtml).toContain('Voice Seed (Drama 3 TTS)');
+      expect(drama3TtsCardHtml).toContain('Generate Test Phrase (Drama 3 TTS)');
+    });
+  });
+
+  describe('services/audio_queue_service.js - Drama 3 & Model Family Routing', () => {
+    test('get_workflow_family correctly classifies workflow families', () => {
+      expect(get_workflow_family('drama3_voice_clone')).toBe('drama3');
+      expect(get_workflow_family('drama3_tts')).toBe('drama3');
+      expect(get_workflow_family('drama3_clone')).toBe('drama3');
+      expect(get_workflow_family('drama3')).toBe('drama3');
+
+      expect(get_workflow_family('auk_voice_clone')).toBe('auk');
+      expect(get_workflow_family('auk_instruct_tts')).toBe('auk');
+      expect(get_workflow_family('auk_clone')).toBe('auk');
+      expect(get_workflow_family('design')).toBe('auk');
+      expect(get_workflow_family(null)).toBe('auk');
+      expect(get_workflow_family(undefined)).toBe('auk');
+
+      expect(get_workflow_family('qwen_design')).toBe('qwen');
+      expect(get_workflow_family('qwen3_clone')).toBe('qwen');
+    });
+
+    test('DRAMA3_EXPERT_CACHE_CLEANUP_THRESHOLD is defined as 5', () => {
+      expect(DRAMA3_EXPERT_CACHE_CLEANUP_THRESHOLD).toBe(5);
     });
   });
 

@@ -6,6 +6,8 @@
 // WHY: Deciding emotion per line independently causes abrupt, jarring jumps in vocal acting.
 //      Real dramatic performance follows build-ups, sustained tension, and gradual decay.
 
+const { extract_and_translate_paralinguistic_cues } = require("./audio_prompt_formatter");
+
 /**
  * WHAT: Discrete 5-tier intensity taxonomy mapping canonical emotions to specific vocal adjectives.
  * WHY: Speech models (AuK, Qwen3) respond far more reliably to calibrated descriptive bands
@@ -214,7 +216,13 @@ function resolve_relationship_emotional_baseline(relationship_status, tone) {
  * @returns {string} Compiled prompt instruction string.
  */
 function compile_auk_emotional_instruction(options) {
-  const { emotion, intensity_value, expression = "balanced", dialogue_text } = options;
+  const {
+    emotion = "neutral",
+    intensity_value = 0.4,
+    expression = "balanced",
+    dialogue_text = "",
+    paralinguistic_prefix = ""
+  } = options;
   const band_info = resolve_emotional_intensity_band(emotion, intensity_value);
 
   let expression_modifier = "";
@@ -229,7 +237,7 @@ function compile_auk_emotional_instruction(options) {
   const band_label = band_info.label;
   const band_num = band_info.band;
 
-  return `Say the following with the same voice, ${expression_modifier}, with ${band_label} delivery (intensity ${band_num}/5, ${band_info.description}): '${dialogue_text}'`;
+  return `Say the following with the same voice, ${paralinguistic_prefix}${expression_modifier}, with ${band_label} delivery (intensity ${band_num}/5, ${band_info.description}): '${dialogue_text}'`;
 }
 
 /**
@@ -245,23 +253,44 @@ function compile_auk_emotional_instruction(options) {
  *   expression?: "suppressed" | "released" | "balanced",
  *   intent?: string,
  *   inject_breath?: boolean,
- *   dialogue_text: string
+ *   dialogue_text: string,
+ *   additional_cues?: readonly string[]
  * }>} options
  * @returns {string} Fully formed AuK clone instruction.
  */
 function build_auk_clone_instruction(options) {
   const {
     direction,
+    director_note,
+    director_notes,
     emotion = "neutral",
     intensity_value = 0.4,
     expression = "balanced",
     intent,
     inject_breath = false,
-    dialogue_text
+    dialogue_text = "",
+    additional_cues = []
   } = options;
+
+  // WHAT: Extract any inline bracketed or asterisk-wrapped paralinguistic cues ([laughs], [sighs], etc.).
+  // WHY: AuK does not take raw bracketed tokens in text; it interprets natural language performance instructions.
+  const paralinguistic_result = extract_and_translate_paralinguistic_cues(dialogue_text);
+  const clean_dialogue_text = paralinguistic_result.sanitized_dialogue_text || dialogue_text.trim();
+
+  // Combine extracted natural language cues with any explicit additional cues
+  const combined_paralinguistic_cues = [
+    ...paralinguistic_result.descriptive_performance_cues,
+    ...(Array.isArray(additional_cues) ? additional_cues : [])
+  ].filter((cue_item, cue_index, cue_array) => cue_array.indexOf(cue_item) === cue_index);
+
+  const paralinguistic_prefix = combined_paralinguistic_cues.length > 0
+    ? `${combined_paralinguistic_cues.join(", ")}, `
+    : "";
 
   let base_instruction = "";
   const raw_direction = (direction || "").trim();
+  const raw_director_note = (director_note || director_notes || "").trim();
+  const director_suffix = raw_director_note ? ` [Director: ${raw_director_note}]` : "";
 
   if (raw_direction && raw_direction !== "default delivery" && raw_direction !== "calm delivery") {
     if (raw_direction.toLowerCase().startsWith("say the following")) {
@@ -269,21 +298,27 @@ function build_auk_clone_instruction(options) {
     } else {
       const lower_direction = raw_direction.toLowerCase();
       if (lower_direction === "whisper" || lower_direction === "whispering" || lower_direction === "whispered") {
-        base_instruction = `Say the following in a whisper with the same voice: '${dialogue_text}'`;
-      } else if (lower_direction === "shout" || lower_direction === "shouting" || lower_direction === "shouted" || lower_direction === "yelling") {
-        base_instruction = `Say the following shouting with the same voice: '${dialogue_text}'`;
+        base_instruction = `Say the following ${paralinguistic_prefix}in a whisper with the same voice${director_suffix}: '${clean_dialogue_text}'`;
+      } else if (lower_direction === "shout" || lower_direction === "shouting" || lower_direction === "shouted" || lower_direction === "yelling" || lower_direction === "yell") {
+        base_instruction = `Say the following ${paralinguistic_prefix}shouting with the same voice${director_suffix}: '${clean_dialogue_text}'`;
+      } else if (lower_direction.startsWith("spoken ") || lower_direction.startsWith("delivered ") || lower_direction.startsWith("in ") || lower_direction.startsWith("with ")) {
+        base_instruction = `Say the following with the same voice, ${paralinguistic_prefix}${raw_direction}${director_suffix}: '${clean_dialogue_text}'`;
       } else if (lower_direction.endsWith("ly")) {
-        base_instruction = `Say the following ${raw_direction} with the same voice: '${dialogue_text}'`;
+        base_instruction = `Say the following ${paralinguistic_prefix}${raw_direction} with the same voice${director_suffix}: '${clean_dialogue_text}'`;
       } else {
-        base_instruction = `Say the following with the same voice, in a ${raw_direction} tone: '${dialogue_text}'`;
+        base_instruction = `Say the following with the same voice, ${paralinguistic_prefix}in a ${raw_direction} tone${director_suffix}: '${clean_dialogue_text}'`;
       }
     }
+  } else if (raw_director_note) {
+    // If direction is default/empty, use the Director's Note directly as the delivery instruction
+    base_instruction = `Say the following with the same voice, ${paralinguistic_prefix}${raw_director_note}: '${clean_dialogue_text}'`;
   } else {
     base_instruction = compile_auk_emotional_instruction({
       emotion,
       intensity_value,
       expression,
-      dialogue_text
+      dialogue_text: clean_dialogue_text,
+      paralinguistic_prefix
     });
   }
 

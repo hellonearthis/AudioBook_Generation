@@ -5,19 +5,19 @@
 // WHY: Decouples pure domain math (undo history, triage heuristics, cell quote splitting) from imperative DOM code.
 const _editor_undo_module = typeof window !== 'undefined' && window.EditorUndoHistory 
   ? window.EditorUndoHistory 
-  : (typeof require !== 'undefined' ? (() => { try { return require('./modules/editor_undo_history'); } catch (e) { return {}; } })() : {});
+  : (typeof require !== 'undefined' ? (() => { try { return require('./modules/editor_undo_history'); } catch (undo_module_import_error) { return {}; } })() : {});
 
 const _editor_triage_module = typeof window !== 'undefined' && window.EditorTriagePure 
   ? window.EditorTriagePure 
-  : (typeof require !== 'undefined' ? (() => { try { return require('./modules/editor_triage_pure'); } catch (e) { return {}; } })() : {});
+  : (typeof require !== 'undefined' ? (() => { try { return require('./modules/editor_triage_pure'); } catch (triage_module_import_error) { return {}; } })() : {});
 
 const _editor_cell_splitting_module = typeof window !== 'undefined' && window.EditorCellSplitting 
   ? window.EditorCellSplitting 
-  : (typeof require !== 'undefined' ? (() => { try { return require('./modules/editor_cell_splitting'); } catch (e) { try { return require('../renderer/js/modules/editor_cell_splitting'); } catch (err) { return {}; } } })() : {});
+  : (typeof require !== 'undefined' ? (() => { try { return require('./modules/editor_cell_splitting'); } catch (first_path_resolution_error) { try { return require('../renderer/js/modules/editor_cell_splitting'); } catch (fallback_path_resolution_error) { return {}; } } })() : {});
 
 const _editor_card_templates_module = typeof window !== 'undefined' && window.EditorCardTemplates 
   ? window.EditorCardTemplates 
-  : (typeof require !== 'undefined' ? (() => { try { return require('./modules/editor_card_templates'); } catch (e) { try { return require('../renderer/js/modules/editor_card_templates'); } catch (err) { return {}; } } })() : {});
+  : (typeof require !== 'undefined' ? (() => { try { return require('./modules/editor_card_templates'); } catch (first_path_resolution_error) { try { return require('../renderer/js/modules/editor_card_templates'); } catch (fallback_path_resolution_error) { return {}; } } })() : {});
 
 // =========================================================================
 // QUEUE STATUS REGISTRIES - SURVIVES DOM REBUILDS
@@ -747,6 +747,19 @@ function handle_card_direction_modification_event(index_position_of_card, update
   }
 }
 
+// WHAT: Updates manual directorial acting notes and subtext entered for a specific line card.
+// WHY: Persists human director notes (directorNoteFromHuman & director_notes) so AuK natural language
+//      instruction prompts immediately reflect editorial subtext and performance cues.
+function handle_card_director_note_modification_event(index_position_of_card, updated_director_note_text) {
+  if (active_loaded_project_state_object && active_loaded_project_state_object.scriptSegments[index_position_of_card]) {
+    const target_segment = active_loaded_project_state_object.scriptSegments[index_position_of_card];
+    const normalized_note = (updated_director_note_text || "").trim();
+    target_segment.directorNoteFromHuman = normalized_note;
+    target_segment.director_notes = normalized_note;
+    trigger_project_state_disk_flush();
+  }
+}
+
 // WHAT: Handles inline Qwen performance parameters modification events.
 // WHY: Captures edits on individual "Mad Libs" fields directly, updates the script segment's 
 //      qwen_style configuration, keeps classic properties backward-compatible, and saves changes to disk.
@@ -847,8 +860,8 @@ async function run_tech_book_sentence_split() {
     active_loaded_project_state_object.voiceMapping = {};
   }
   active_loaded_project_state_object.voiceMapping["Narrator"] = {
-    workflowType: "design",
-    designPrompt: "A professional male narrator with a deep, resonant, informative, and technical voice.",
+    workflowType: "auk_instruct_tts",
+    designPrompt: "A professional male narrator with a deep, resonant, informative, and technical voice in a dry studio acoustic environment with zero reverb.",
     timbre_category_profile_string: "Default Resonant Narrator - Male",
     identity_background: "The disembodied voice of the book.",
     physical_appearance: "N/A",
@@ -1497,11 +1510,25 @@ async function trigger_single_line_speech_synthesis(index_position_of_card) {
   const voice_configuration_mapping = active_loaded_project_state_object.voiceMapping || {};
 
   // WHAT: Ensuring the assigned character has been locked in before allowing synthesis.
-  // WHY: The user explicitly requested that all voices used on the script editor page MUST be locked in.
+  // WHAT: Checking character voice readiness before allowing synthesis.
+  // WHY: AuK uses master anchors (anchorFilePath), reference audio (referenceAudioPath),
+  //      locked voice profiles (isLocked / savedVoiceFilename), or AuK Instruct-TTS descriptive prompts.
   const assigned_character_profile = voice_configuration_mapping[script_segment_data_reference.speaker] || {};
-  const is_cell_overridden_to_design = script_segment_data_reference.workflowOverride && script_segment_data_reference.workflowOverride.workflowType === "design";
+  const is_cell_overridden_to_instruct_or_design = script_segment_data_reference.workflowOverride && (
+    script_segment_data_reference.workflowOverride.workflowType === "auk_instruct_tts" ||
+    script_segment_data_reference.workflowOverride.workflowType === "design"
+  );
   
-  if (!assigned_character_profile.savedVoiceFilename && !is_cell_overridden_to_design) {
+  const is_character_synthesis_ready = Boolean(
+    assigned_character_profile.savedVoiceFilename ||
+    assigned_character_profile.anchorFilePath ||
+    assigned_character_profile.referenceAudioPath ||
+    assigned_character_profile.isLocked ||
+    assigned_character_profile.workflowType === "auk_instruct_tts" ||
+    is_cell_overridden_to_instruct_or_design
+  );
+
+  if (!is_character_synthesis_ready) {
     alert(`Synthesis Blocked: Character "${script_segment_data_reference.speaker}" has not been locked in.\n\nPlease go to the Characters tab, generate a test phrase, and click "⭐ Lock in character" before synthesizing script lines.`);
     return;
   }
@@ -1567,9 +1594,21 @@ async function trigger_queue_synthesis_all_lines() {
   for (let segment_counter = 0; segment_counter < script_segments_count; segment_counter++) {
     const segment_item = active_loaded_project_state_object.scriptSegments[segment_counter];
     const character_profile = voice_configuration_mapping[segment_item.speaker] || {};
-    const is_cell_overridden_to_design = segment_item.workflowOverride && segment_item.workflowOverride.workflowType === "design";
+    const is_cell_overridden_to_instruct_or_design = segment_item.workflowOverride && (
+      segment_item.workflowOverride.workflowType === "auk_instruct_tts" ||
+      segment_item.workflowOverride.workflowType === "design"
+    );
     
-    if (!character_profile.savedVoiceFilename && !is_cell_overridden_to_design) {
+    const is_character_batch_ready = Boolean(
+      character_profile.savedVoiceFilename ||
+      character_profile.anchorFilePath ||
+      character_profile.referenceAudioPath ||
+      character_profile.isLocked ||
+      character_profile.workflowType === "auk_instruct_tts" ||
+      is_cell_overridden_to_instruct_or_design
+    );
+
+    if (!is_character_batch_ready) {
       unlocked_characters_found.add(segment_item.speaker);
     }
   }
@@ -2304,11 +2343,13 @@ function select_and_inspect_segment(index, options = {}) {
   scroll_and_highlight_raw_manuscript_line(index, options);
 }
 
+// WHAT: Generates an SVG/HTML bar waveform representation for a synthesized take.
+// WHY: Visualizes relative acoustic energy and dynamics in the line inspector without heavy canvas dependencies.
 function generate_simulated_waveform_html(take_number, energy) {
   const bars_count = 28;
   let bars_html = "";
-  for (let b = 0; b < bars_count; b++) {
-    const pseudo_random = Math.sin((b + 1) * 0.7 * (take_number || 1)) * 0.5 + 0.5;
+  for (let bar_index_counter = 0; bar_index_counter < bars_count; bar_index_counter++) {
+    const pseudo_random = Math.sin((bar_index_counter + 1) * 0.7 * (take_number || 1)) * 0.5 + 0.5;
     const height_pct = Math.max(15, Math.min(100, Math.round(pseudo_random * 80 * (energy || 1.0))));
     bars_html += `<div class="waveform_bar_sim" style="height: ${height_pct}%;"></div>`;
   }
@@ -2719,10 +2760,10 @@ async function handle_validate_take_with_whistle(card_index, take_number) {
     return;
   }
 
-  const btn = document.getElementById(`btn_whistle_${card_index}_${take_number}`);
-  if (btn) {
-    btn.disabled = true;
-    btn.innerHTML = `<span class="spinner-border spinner-border-sm" role="status"></span> Validating...`;
+  const whistle_validation_button_element = document.getElementById(`btn_whistle_${card_index}_${take_number}`);
+  if (whistle_validation_button_element) {
+    whistle_validation_button_element.disabled = true;
+    whistle_validation_button_element.innerHTML = `<span class="spinner-border spinner-border-sm" role="status"></span> Validating...`;
   }
 
   try {
@@ -2739,24 +2780,24 @@ async function handle_validate_take_with_whistle(card_index, take_number) {
         render_line_inspector_view(card_index);
       } else {
         alert(`Whistle validation error: ${result?.error || "Unknown error"}`);
-        if (btn) {
-          btn.disabled = false;
-          btn.textContent = "🎯 Validate (Whistle)";
+        if (whistle_validation_button_element) {
+          whistle_validation_button_element.disabled = false;
+          whistle_validation_button_element.textContent = "🎯 Validate (Whistle)";
         }
       }
     } else {
       alert("Whistle validation API is not available in this environment.");
-      if (btn) {
-        btn.disabled = false;
-        btn.textContent = "🎯 Validate (Whistle)";
+      if (whistle_validation_button_element) {
+        whistle_validation_button_element.disabled = false;
+        whistle_validation_button_element.textContent = "🎯 Validate (Whistle)";
       }
     }
   } catch (error) {
     console.error("Whistle validation failed:", error);
     alert(`Validation failed: ${error.message}`);
-    if (btn) {
-      btn.disabled = false;
-      btn.textContent = "🎯 Validate (Whistle)";
+    if (whistle_validation_button_element) {
+      whistle_validation_button_element.disabled = false;
+      whistle_validation_button_element.textContent = "🎯 Validate (Whistle)";
     }
   }
 }
@@ -2808,10 +2849,10 @@ async function trigger_batch_normalize_all_takes(target_lufs = -19) {
   }
 
   const project_name = active_loaded_project_state_object.projectName;
-  const btn = document.getElementById("btn_batch_normalize_audio");
-  if (btn) {
-    btn.disabled = true;
-    btn.innerHTML = `<span>⏳ Leveling Audio...</span>`;
+  const batch_normalize_button_element = document.getElementById("btn_batch_normalize_audio");
+  if (batch_normalize_button_element) {
+    batch_normalize_button_element.disabled = true;
+    batch_normalize_button_element.innerHTML = `<span>⏳ Leveling Audio...</span>`;
   }
 
   try {
@@ -2837,9 +2878,9 @@ async function trigger_batch_normalize_all_takes(target_lufs = -19) {
     console.error("Batch normalize error:", error);
     alert(`Failed to normalize audio takes: ${error.message}`);
   } finally {
-    if (btn) {
-      btn.disabled = false;
-      btn.innerHTML = `🎚️ Level Audio (-19 LUFS)`;
+    if (batch_normalize_button_element) {
+      batch_normalize_button_element.disabled = false;
+      batch_normalize_button_element.innerHTML = `🎚️ Level Audio (-19 LUFS)`;
     }
   }
 }
@@ -3080,8 +3121,8 @@ async function handle_inspector_reattribute_line(index) {
         populate_screenplay_cards_in_editor_view();
         render_line_inspector_view(index);
       }
-    } catch (err) {
-      console.warn("Re-attribution error:", err);
+    } catch (reattribution_error) {
+      console.warn("Re-attribution error:", reattribution_error);
     }
   }
 }
@@ -4949,8 +4990,8 @@ function stop_continuous_audio_playback() {
     clearTimeout(continuous_playback_timeout_id);
     continuous_playback_timeout_id = null;
   }
-  const btn = document.getElementById("btn_continuous_playback_toggle");
-  if (btn) btn.innerHTML = "▶️ Play Continuous";
+  const continuous_playback_toggle_button_element = document.getElementById("btn_continuous_playback_toggle");
+  if (continuous_playback_toggle_button_element) continuous_playback_toggle_button_element.innerHTML = "▶️ Play Continuous";
   const player = document.getElementById("individual_clip_audio_player");
   if (player) player.pause();
   document.querySelectorAll(".active_continuous_playing").forEach(el => el.classList.remove("active_continuous_playing"));
@@ -4965,8 +5006,8 @@ function start_continuous_audio_playback(start_index = 0) {
   is_continuous_playback_running = true;
   continuous_playback_current_index = Math.max(0, Math.min(segments.length - 1, start_index));
 
-  const btn = document.getElementById("btn_continuous_playback_toggle");
-  if (btn) btn.innerHTML = "⏸️ Pause Continuous";
+  const continuous_playback_toggle_button_element = document.getElementById("btn_continuous_playback_toggle");
+  if (continuous_playback_toggle_button_element) continuous_playback_toggle_button_element.innerHTML = "⏸️ Pause Continuous";
 
   play_continuous_step();
 }
@@ -5418,24 +5459,24 @@ async function trigger_process_all_scenes_dialogue() {
   const confirmed = confirm(`Run dialogue attribution across all ${active_loaded_project_state_object.chapters.length} scenes?\n\nThis will parse dialogue, determine who says what, and generate screenplay cards for each scene.`);
   if (!confirmed) return;
 
-  const btn = document.getElementById("btn_process_all_scenes");
-  if (btn) {
-    btn.disabled = true;
-    btn.innerHTML = `<span class="status_dot state_processing d-inline-block mr-4"></span> Processing...`;
+  const process_all_scenes_button_element = document.getElementById("btn_process_all_scenes");
+  if (process_all_scenes_button_element) {
+    process_all_scenes_button_element.disabled = true;
+    process_all_scenes_button_element.innerHTML = `<span class="status_dot state_processing d-inline-block mr-4"></span> Processing...`;
   }
 
   try {
-    for (let i = 0; i < active_loaded_project_state_object.chapters.length; i++) {
-      await handle_editor_scene_selection_change(active_loaded_project_state_object.chapters[i].chapter_id);
+    for (let chapter_index_counter = 0; chapter_index_counter < active_loaded_project_state_object.chapters.length; chapter_index_counter++) {
+      await handle_editor_scene_selection_change(active_loaded_project_state_object.chapters[chapter_index_counter].chapter_id);
       await run_main_pipeline_pass_one_and_two();
     }
     alert("Full book dialogue processing complete!");
-  } catch (err) {
-    alert(`Batch processing error: ${err.message}`);
+  } catch (batch_processing_error) {
+    alert(`Batch processing error: ${batch_processing_error.message}`);
   } finally {
-    if (btn) {
-      btn.disabled = false;
-      btn.innerHTML = `⚡ Process All Scenes`;
+    if (process_all_scenes_button_element) {
+      process_all_scenes_button_element.disabled = false;
+      process_all_scenes_button_element.innerHTML = `⚡ Process All Scenes`;
     }
   }
 }

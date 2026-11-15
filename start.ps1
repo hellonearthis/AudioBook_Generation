@@ -267,6 +267,10 @@ if (-not $llama_is_running) {
         if ($llama_launcher_path.EndsWith(".ps1", [System.StringComparison]::OrdinalIgnoreCase)) {
             Start-Process -FilePath "powershell.exe" -ArgumentList "-ExecutionPolicy Bypass -NoExit -File `"$llama_launcher_path`"" -WorkingDirectory $llama_dir
         }
+        elseif ($llama_launcher_path.EndsWith("llama-server.exe", [System.StringComparison]::OrdinalIgnoreCase)) {
+            $direct_llama_args = "-ngl 99 -c 32768 -ctk f8_e4m3 -ctv f8_e4m3 --flash-attn on --host 127.0.0.1 --port 8081 --sleep-idle-seconds 10"
+            Start-Process -FilePath "cmd.exe" -ArgumentList "/k `"`"$llama_launcher_path`" $direct_llama_args`"" -WorkingDirectory $llama_dir
+        }
         else {
             Start-Process -FilePath "cmd.exe" -ArgumentList "/k `"$llama_launcher_path`"" -WorkingDirectory $llama_dir
         }

@@ -1,0 +1,136 @@
+{
+  "2": {
+    "inputs": {
+      "model_name": "drama3_fp8experts_bf16.safetensors",
+      "experts": "in RAM",
+      "expert_cache_gb": 0,
+      "second_gpu": "none",
+      "split_layer": 0
+    },
+    "class_type": "Drama3Loader",
+    "_meta": {
+      "title": "Load Drama 3"
+    }
+  },
+  "3": {
+    "inputs": {
+      "codec_name": "drama3_codec.safetensors"
+    },
+    "class_type": "Drama3CodecLoader",
+    "_meta": {
+      "title": "Load Drama 3 Codec"
+    }
+  },
+  "4": {
+    "inputs": {
+      "audio": "input_reference.wav",
+      "upload": ""
+    },
+    "class_type": "LoadAudio",
+    "_meta": {
+      "title": "Load Audio"
+    }
+  },
+  "9": {
+    "inputs": {
+      "model_name": "qwen3_asr_1.7b_bf16.safetensors"
+    },
+    "class_type": "Qwen3ASRLoader",
+    "_meta": {
+      "title": "Load Qwen3-ASR"
+    }
+  },
+  "10": {
+    "inputs": {
+      "model": [
+        "9",
+        0
+      ],
+      "audio": [
+        "4",
+        0
+      ],
+      "language": "auto",
+      "context": "",
+      "max_new_tokens": 4096
+    },
+    "class_type": "Qwen3ASRTranscribe",
+    "_meta": {
+      "title": "Qwen3-ASR Transcribe"
+    }
+  },
+  "5": {
+    "inputs": {
+      "codec": [
+        "3",
+        0
+      ],
+      "audio": [
+        "4",
+        0
+      ],
+      "transcript": [
+        "10",
+        0
+      ]
+    },
+    "class_type": "Drama3EncodeVoice",
+    "_meta": {
+      "title": "Drama 3 Encode Voice"
+    }
+  },
+  "6": {
+    "inputs": {
+      "model": [
+        "2",
+        0
+      ],
+      "voice0": [
+        "5",
+        0
+      ],
+      "text": "Hello text",
+      "seed": 1,
+      "temperature": 1.0,
+      "top_p": 0.9,
+      "top_k": 0,
+      "max_frames": 600,
+      "split_long_text": true,
+      "speakers": "one take per line"
+    },
+    "class_type": "Drama3Generate",
+    "_meta": {
+      "title": "Drama 3 Generate"
+    }
+  },
+  "7": {
+    "inputs": {
+      "codec": [
+        "3",
+        0
+      ],
+      "codes": [
+        "6",
+        0
+      ],
+      "shorten_long_pauses": true
+    },
+    "class_type": "Drama3Decode",
+    "_meta": {
+      "title": "Drama 3 Decode"
+    }
+  },
+  "8": {
+    "inputs": {
+      "filename_prefix": "drama3/drama3_clone",
+      "audio": [
+        "7",
+        0
+      ]
+    },
+    "class_type": "SaveAudio",
+    "_meta": {
+      "title": "Save Audio"
+    }
+  }
+}

@@ -5,6 +5,186 @@
  */
 
 /**
+ * WHAT: Comprehensive dictionary mapping paralinguistic and nonverbal sound tokens to
+ *       natural language acting and delivery instructions.
+ * WHY:  AuK Diffusion Transformer does not treat inline bracketed tokens (e.g. [laughs], [sighs])
+ *       as special phonemes. Placing them in raw text causes the model to speak the word or stutter.
+ *       Translating them to descriptive natural language performance prompts in the secondary input
+ *       enables AuK to naturally perform laughs, sighs, whispers, giggles, yawns, and screams.
+ */
+const PARALINGUISTIC_CUE_TO_NATURAL_LANGUAGE_MAP = Object.freeze({
+  laughs: "laughing with an amused chuckle",
+  laugh: "laughing with an amused chuckle",
+  chuckles: "chuckling with subdued amusement",
+  chuckle: "chuckling with subdued amusement",
+  giggles: "giggling with playful amusement",
+  giggle: "giggling with playful amusement",
+  snickers: "snickering with sarcastic mirth",
+  snicker: "snickering with sarcastic mirth",
+  sighs: "taking a heavy, audible sigh",
+  sigh: "taking a heavy, audible sigh",
+  whispers: "in a hushed, breathy whisper",
+  whisper: "in a hushed, breathy whisper",
+  whispered: "in a hushed, breathy whisper",
+  whispering: "in a hushed, breathy whisper",
+  yawns: "with a drowsy, yawning cadence",
+  yawn: "with a drowsy, yawning cadence",
+  screams: "in an intense, projected scream",
+  scream: "in an intense, projected scream",
+  screamed: "in an intense, projected scream",
+  screaming: "in an intense, projected scream",
+  yells: "shouting with forceful projection",
+  yell: "shouting with forceful projection",
+  yelled: "shouting with forceful projection",
+  yelling: "shouting with forceful projection",
+  shouts: "shouting with forceful projection",
+  shout: "shouting with forceful projection",
+  shouted: "shouting with forceful projection",
+  shouting: "shouting with forceful projection",
+  banter: "spoken with amused banter",
+  "amused banter": "spoken with amused banter",
+  gasps: "with a sharp, audible intake of breath",
+  gasp: "with a sharp, audible intake of breath",
+  coughs: "clearing throat with a dry cough",
+  cough: "clearing throat with a dry cough",
+  groans: "groaning with strained vocal weight",
+  groan: "groaning with strained vocal weight",
+  sobs: "sobbing with tearful, wavering breath",
+  sob: "sobbing with tearful, wavering breath",
+  cries: "crying with broken, emotional delivery",
+  cry: "crying with broken, emotional delivery",
+  whimpers: "whimpering with fragile, fearful tremor",
+  whimper: "whimpering with fragile, fearful tremor",
+  "clears throat": "clearing throat deliberately before speaking",
+  "throat clear": "clearing throat deliberately before speaking",
+  snorts: "snorting with derisive breath",
+  snort: "snorting with derisive breath",
+  shudders: "with a trembling, shuddering delivery",
+  shudder: "with a trembling, shuddering delivery"
+});
+
+/**
+ * WHAT: Strips enclosing dialogue quotation marks and decorative wrappers from speech text
+ *       while strictly preserving internal contractions (don't, can't, it's, 'em).
+ * WHY:  When book segments are parsed from raw text, they may be wrapped in curly quotes (“...”),
+ *       single quotes ('...'), double quotes ("..."), guillemets («...»), or em-dashes (— ...).
+ *       Feeding wrapping quotes into TTS engines or embedding them inside instructional templates
+ *       (e.g. ' 'dialogue' ') causes awkward phoneme glitches, duration calculation errors,
+ *       and punctuation artifacts.
+ *
+ * @param {string} raw_dialogue_text
+ * @returns {string} Sanitized dialogue string with enclosing quotes stripped.
+ */
+function clean_and_strip_dialogue_quotes(raw_dialogue_text) {
+  if (!raw_dialogue_text || typeof raw_dialogue_text !== "string") {
+    return "";
+  }
+
+  let cleaned_text = raw_dialogue_text.trim();
+
+  // Strip leading dialogue dashes (e.g. "— Other round" or "- Other round")
+  cleaned_text = cleaned_text.replace(/^[—–\-]\s*/, "");
+
+  // Match and strip matching outer enclosing quotes (curly double, curly single, straight double, straight single, guillemets)
+  const outer_quotes_pattern = /^([“"‘'«])([\s\S]*?)([”"’'»])$/;
+  const quotes_match = outer_quotes_pattern.exec(cleaned_text);
+  if (quotes_match) {
+    cleaned_text = quotes_match[2].trim();
+  } else {
+    // If only leading quote or only trailing quote exists due to split dialogue
+    cleaned_text = cleaned_text
+      .replace(/^[“"‘'«]/, "")
+      .replace(/[”"’'»]$/, "")
+      .trim();
+  }
+
+  return cleaned_text;
+}
+
+/**
+ * WHAT: Extracts inline bracketed or asterisk-wrapped paralinguistic cues and translates them
+ *       into natural language performance instructions while producing clean dialogue text.
+ * WHY:  Enables AuK (AuK-01 Instruct-TTS & AuK-02 Voice Clone) to serve as the default system
+ *       that interprets paralinguistic cues in natural language without audio glitches.
+ *
+ * @param {string} raw_dialogue_text - Raw dialogue string potentially containing [laughs], *sighs*, etc.
+ * @returns {Readonly<{
+ *   sanitized_dialogue_text: string,
+ *   extracted_cues: readonly string[],
+ *   descriptive_performance_cues: readonly string[],
+ *   has_paralinguistic_cues: boolean
+ * }>}
+ */
+function extract_and_translate_paralinguistic_cues(raw_dialogue_text) {
+  if (!raw_dialogue_text || typeof raw_dialogue_text !== "string") {
+    return Object.freeze({
+      sanitized_dialogue_text: "",
+      extracted_cues: Object.freeze([]),
+      descriptive_performance_cues: Object.freeze([]),
+      has_paralinguistic_cues: false
+    });
+  }
+
+  const extracted_cue_tokens_list = [];
+  const descriptive_cues_list = [];
+
+  // Match bracketed cues like [laughs], [sighs], [clears throat] or asterisk cues like *laughs*, *sighs*
+  const paralinguistic_regex_pattern = /(?:\[|\*)([a-zA-Z\s]{2,30}?)(?:\]|\*)/g;
+
+  let match_result_cursor = paralinguistic_regex_pattern.exec(raw_dialogue_text);
+  while (match_result_cursor !== null) {
+    const raw_token_content = match_result_cursor[1].trim().toLowerCase();
+    extracted_cue_tokens_list.push(raw_token_content);
+
+    // Check exact dictionary match or partial phrase match
+    let translated_description = PARALINGUISTIC_CUE_TO_NATURAL_LANGUAGE_MAP[raw_token_content];
+    if (!translated_description) {
+      // Check for partial keywords inside compound cues (e.g. "laughs softly", "deep sigh", "quiet chuckle")
+      for (const [dictionary_cue_key, dictionary_description_value] of Object.entries(PARALINGUISTIC_CUE_TO_NATURAL_LANGUAGE_MAP)) {
+        if (raw_token_content.includes(dictionary_cue_key)) {
+          translated_description = dictionary_description_value;
+          break;
+        }
+      }
+    }
+
+    if (translated_description && !descriptive_cues_list.includes(translated_description)) {
+      descriptive_cues_list.push(translated_description);
+    } else if (!translated_description) {
+      // Fallback for custom or novel cues (e.g. "trembles"): convert to natural delivery phrase
+      const fallback_description = `with a ${raw_token_content} delivery`;
+      if (!descriptive_cues_list.includes(fallback_description)) {
+        descriptive_cues_list.push(fallback_description);
+      }
+    }
+
+    match_result_cursor = paralinguistic_regex_pattern.exec(raw_dialogue_text);
+  }
+
+  // Strip matched paralinguistic tags and tidy up whitespace/punctuation
+  let sanitized_dialogue_text = raw_dialogue_text
+    .replace(/(?:\[|\*)[a-zA-Z\s]{2,30}?(?:\]|\*)/g, " ")
+    .replace(/\s*,\s*,+/g, ",")
+    .replace(/\s+([.,!?;:])/g, "$1")
+    .replace(/^[,\s]+/, "")
+    .replace(/[,\s]+$/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  // WHAT: Strip enclosing dialogue quotes (single, double, curly, guillemets, dashes).
+  // WHY: Dialogue may be imported as 'other round' or “other round” or other round without quotes.
+  //      Sanitizing enclosing quotes prevents redundant nested quotes in templates and TTS stutter.
+  sanitized_dialogue_text = clean_and_strip_dialogue_quotes(sanitized_dialogue_text);
+
+  return Object.freeze({
+    sanitized_dialogue_text,
+    extracted_cues: Object.freeze(extracted_cue_tokens_list),
+    descriptive_performance_cues: Object.freeze(descriptive_cues_list),
+    has_paralinguistic_cues: extracted_cue_tokens_list.length > 0
+  });
+}
+
+/**
  * WHAT: Normalizes structured voice profile text into a fluent single descriptive sentence.
  * WHY:  AuK Instruct-TTS attention heads get confused by multi-line YAML headers ("Voice Profile:", etc.),
  *       causing phrase stuttering or sentence restarts. This pure function converts structured profiles
@@ -194,7 +374,19 @@ function assemble_directorial_speech_prompt_blocks(directorial_parameters_record
 }
 
 module.exports = {
+  PARALINGUISTIC_CUE_TO_NATURAL_LANGUAGE_MAP,
+  clean_and_strip_dialogue_quotes,
+  extract_and_translate_paralinguistic_cues,
   format_natural_auk_voice_description,
   transform_simple_emotion_label_into_rich_description_string,
   assemble_directorial_speech_prompt_blocks
 };
+
+if (typeof window !== "undefined") {
+  window.PARALINGUISTIC_CUE_TO_NATURAL_LANGUAGE_MAP = PARALINGUISTIC_CUE_TO_NATURAL_LANGUAGE_MAP;
+  window.clean_and_strip_dialogue_quotes = clean_and_strip_dialogue_quotes;
+  window.extract_and_translate_paralinguistic_cues = extract_and_translate_paralinguistic_cues;
+  window.format_natural_auk_voice_description = format_natural_auk_voice_description;
+  window.transform_simple_emotion_label_into_rich_description_string = transform_simple_emotion_label_into_rich_description_string;
+  window.assemble_directorial_speech_prompt_blocks = assemble_directorial_speech_prompt_blocks;
+}
