@@ -20,20 +20,32 @@ const {
   dispatch_http_post_request
 } = require("./ai_pipeline_service");
 
-// WHAT: In-memory cache for parsed AuK ComfyUI workflow JSON structures.
-// WHY: Eliminates repetitive synchronous fs.readFileSync calls during post-production audio tasks.
+// WHAT: In-memory cache for parsed AuK ComfyUI workflow JSON structures, keyed with mtimeMs.
+// WHY: Eliminates repetitive synchronous fs.readFileSync calls while automatically picking up
+//      workflow edits made on disk without requiring an application restart.
 const AUK_WORKFLOW_JSON_CACHE = new Map();
 
 function get_cloned_auk_workflow_template(workflow_template_absolute_path) {
-  if (!AUK_WORKFLOW_JSON_CACHE.has(workflow_template_absolute_path)) {
-    if (!filesystem_library.existsSync(workflow_template_absolute_path)) {
+  let workflow_file_stats;
+  try {
+    workflow_file_stats = filesystem_library.statSync(workflow_template_absolute_path);
+  } catch (stat_error) {
+    if (stat_error && stat_error.code === "ENOENT") {
       return null;
     }
+    throw stat_error;
+  }
+
+  const cached_workflow_entry = AUK_WORKFLOW_JSON_CACHE.get(workflow_template_absolute_path);
+  if (!cached_workflow_entry || cached_workflow_entry.mtimeMs !== workflow_file_stats.mtimeMs) {
     const raw_file_content = filesystem_library.readFileSync(workflow_template_absolute_path, "utf-8");
     const parsed_payload = JSON.parse(raw_file_content);
-    AUK_WORKFLOW_JSON_CACHE.set(workflow_template_absolute_path, parsed_payload);
+    AUK_WORKFLOW_JSON_CACHE.set(workflow_template_absolute_path, {
+      mtimeMs: workflow_file_stats.mtimeMs,
+      payload: parsed_payload
+    });
   }
-  return structuredClone(AUK_WORKFLOW_JSON_CACHE.get(workflow_template_absolute_path));
+  return structuredClone(AUK_WORKFLOW_JSON_CACHE.get(workflow_template_absolute_path).payload);
 }
 
 function register_auk_postprod_handlers(ipcMain) {

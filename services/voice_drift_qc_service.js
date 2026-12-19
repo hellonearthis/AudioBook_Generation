@@ -28,11 +28,11 @@ const ACOUSTIC_PACING_BENCHMARKS = {
  * @returns {{ readonly chars_per_second: number, readonly words_per_second: number, readonly pacing_status: string, readonly anomaly_score: number, readonly anomaly_reasons: ReadonlyArray<string> }}
  */
 function evaluate_speech_pacing_and_duration(text_content, duration_seconds) {
-  const cleaned_text = (text_content || "").trim();
+  const cleaned_text = typeof text_content === "string" ? text_content.trim() : "";
   const character_count = cleaned_text.length;
   const word_count = cleaned_text.split(/\s+/).filter(Boolean).length;
 
-  if (character_count === 0 || !duration_seconds || duration_seconds <= 0) {
+  if (character_count === 0 || !Number.isFinite(duration_seconds) || duration_seconds <= 0) {
     return {
       chars_per_second: 0,
       words_per_second: 0,
@@ -95,13 +95,16 @@ function compute_cosine_similarity(vector_alpha, vector_beta) {
   for (let index = 0; index < vector_alpha.length; index++) {
     const val_a = vector_alpha[index];
     const val_b = vector_beta[index];
+    if (!Number.isFinite(val_a) || !Number.isFinite(val_b)) {
+      return 0.0;
+    }
     dot_product_sum += val_a * val_b;
     magnitude_alpha_sum += val_a * val_a;
     magnitude_beta_sum += val_b * val_b;
   }
 
   const denominator = Math.sqrt(magnitude_alpha_sum) * Math.sqrt(magnitude_beta_sum);
-  if (denominator === 0.0) {
+  if (!Number.isFinite(denominator) || denominator === 0.0) {
     return 0.0;
   }
 
@@ -166,9 +169,21 @@ function evaluate_speaker_timbre_drift(
  * @returns {{ readonly combined_acoustic_score: number, readonly risk_level: "low" | "medium" | "high" | "critical" }}
  */
 function compute_composite_acoustic_health_score(signals) {
-  const stt_accuracy_ratio = Math.max(0.0, Math.min(1.0, (signals.stt_match_pct ?? 100.0) / 100.0));
-  const pacing_penalty = Math.max(0.0, Math.min(1.0, signals.pacing_anomaly_score ?? 0.0));
-  const timbre_drift_penalty = Math.max(0.0, Math.min(1.0, signals.drift_distance ?? 0.0));
+  const safe_signals = signals && typeof signals === "object" ? signals : {};
+  const raw_stt_pct = safe_signals.stt_match_pct ?? 100.0;
+  const raw_pacing_penalty = safe_signals.pacing_anomaly_score ?? 0.0;
+  const raw_timbre_drift = safe_signals.drift_distance ?? 0.0;
+
+  if (!Number.isFinite(raw_stt_pct) || !Number.isFinite(raw_pacing_penalty) || !Number.isFinite(raw_timbre_drift)) {
+    return {
+      combined_acoustic_score: 0.0,
+      risk_level: "critical"
+    };
+  }
+
+  const stt_accuracy_ratio = Math.max(0.0, Math.min(1.0, raw_stt_pct / 100.0));
+  const pacing_penalty = Math.max(0.0, Math.min(1.0, raw_pacing_penalty));
+  const timbre_drift_penalty = Math.max(0.0, Math.min(1.0, raw_timbre_drift));
 
   // WHAT: Weighted balance: 50% STT accuracy, 30% pacing sanity, 20% timbre consistency.
   const score_estimate = (stt_accuracy_ratio * 0.50) + ((1.0 - pacing_penalty) * 0.30) + ((1.0 - timbre_drift_penalty) * 0.20);
@@ -220,12 +235,12 @@ function verify_cross_character_identity_margin(
 
   const intended_similarity = compute_cosine_similarity(take_embedding_vector, intended_character_reference_vector);
 
-  let highest_competing_similarity = -1.0;
+  let highest_competing_similarity = -Infinity;
   let closest_competitor_id = null;
 
   if (Array.isArray(competing_cast_reference_vectors)) {
     for (const competitor of competing_cast_reference_vectors) {
-      if (competitor && competitor.reference_vector) {
+      if (competitor && Array.isArray(competitor.reference_vector) && competitor.reference_vector.length > 0) {
         const similarity = compute_cosine_similarity(take_embedding_vector, competitor.reference_vector);
         if (similarity > highest_competing_similarity) {
           highest_competing_similarity = similarity;
@@ -235,7 +250,7 @@ function verify_cross_character_identity_margin(
     }
   } else if (competing_cast_reference_vectors && typeof competing_cast_reference_vectors === "object") {
     for (const [competitor_id, vector] of Object.entries(competing_cast_reference_vectors)) {
-      if (Array.isArray(vector)) {
+      if (Array.isArray(vector) && vector.length > 0) {
         const similarity = compute_cosine_similarity(take_embedding_vector, vector);
         if (similarity > highest_competing_similarity) {
           highest_competing_similarity = similarity;
@@ -245,7 +260,7 @@ function verify_cross_character_identity_margin(
     }
   }
 
-  if (highest_competing_similarity < -0.99) {
+  if (closest_competitor_id === null) {
     return {
       passed: true,
       intended_similarity,

@@ -18,7 +18,7 @@
 //      prompt text or validation logic, instead of retyping the list, so a
 //      future addition or rename only has to happen in one place.
 
-const RELATION_TYPES = [
+const RELATION_TYPES = Object.freeze([
   "family",
   "romantic",
   "friendship",
@@ -29,35 +29,35 @@ const RELATION_TYPES = [
   "allied",
   "stranger",
   "unknown"
-];
+]);
 
-const RELATION_TONES = [
+const RELATION_TONES = Object.freeze([
   "warm",
   "neutral",
   "tense",
   "competitive",
   "hostile",
   "unknown"
-];
+]);
 
-const STATUSES = [
+const STATUSES = Object.freeze([
   "current",
   "former",
   "estranged",
   "developing"
-];
+]);
 
-const POWER_DYNAMICS = [
+const POWER_DYNAMICS = Object.freeze([
   "equal",
   "a_over_b",
   "b_over_a",
   "unknown"
-];
+]);
 
-const TRANSITIONS = [
+const TRANSITIONS = Object.freeze([
   "instant",
   "gradual"
-];
+]);
 
 // WHAT: Formats an enum list as a pipe-delimited schema value, e.g. "a | b | c".
 // WHY: This is the format used inside JSON schema example blocks in prompts,

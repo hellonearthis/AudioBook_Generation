@@ -5,6 +5,14 @@ const {
   RELATION_TYPES,
   RELATION_TONES
 } = require('./constants/relationship_taxonomy');
+const { write_file_atomically } = require('./services/atomic_file_service');
+
+const LAYA_QUERY_TIMEOUT_MS = 30000;
+
+function resolve_max_options_ceiling(raw_value, fallback = 32) {
+  const parsed_value = typeof raw_value === 'number' ? raw_value : parseInt(raw_value, 10);
+  return Number.isInteger(parsed_value) && parsed_value > 0 ? parsed_value : fallback;
+}
 
 /**
  * Laya Quality Control (QC) Pipeline
@@ -33,9 +41,11 @@ const DEFAULT_CONFIG_PATH = path_module.join(__dirname, 'benchmarks', 'calibrate
  * @returns {Readonly<Object>} Calibrated metrics and quality gate decision.
  */
 function compute_calibrated_probability_and_gate(task_calibration_configuration, raw_input_probability_value) {
-  if (!task_calibration_configuration || !task_calibration_configuration.fitted_temperature) {
+  const safe_raw_probability = Number.isFinite(raw_input_probability_value) ? raw_input_probability_value : 0.5;
+  const raw_fitted_temperature_scalar = task_calibration_configuration && task_calibration_configuration.fitted_temperature;
+  if (!task_calibration_configuration || !Number.isFinite(raw_fitted_temperature_scalar) || raw_fitted_temperature_scalar <= 0) {
     return {
-      calibrated_probability: raw_input_probability_value,
+      calibrated_probability: safe_raw_probability,
       is_calibrated: false,
       is_provisional: true,
       boundary_pegged: false,
@@ -44,7 +54,6 @@ function compute_calibrated_probability_and_gate(task_calibration_configuration,
     };
   }
 
-  const raw_fitted_temperature_scalar = task_calibration_configuration.fitted_temperature;
   const is_provisional_sample = Boolean(task_calibration_configuration.is_provisional);
   const has_hit_search_boundary = Boolean(task_calibration_configuration.boundary_pegged);
 
@@ -56,13 +65,17 @@ function compute_calibrated_probability_and_gate(task_calibration_configuration,
   const numerical_stability_epsilon = 1e-6;
   const clamped_probability_value = Math.max(
     numerical_stability_epsilon,
-    Math.min(1 - numerical_stability_epsilon, raw_input_probability_value)
+    Math.min(1 - numerical_stability_epsilon, safe_raw_probability)
   );
   const calculated_log_odds_logit = Math.log(clamped_probability_value / (1 - clamped_probability_value));
   const calibrated_scaled_probability = 1 / (1 + Math.exp(-calculated_log_odds_logit / effective_calibration_temperature_scalar));
 
-  const auto_approve_minimum_threshold = task_calibration_configuration.auto_approve_threshold || 0.90;
-  const human_review_warning_threshold = task_calibration_configuration.review_threshold || 0.50;
+  const auto_approve_minimum_threshold = Number.isFinite(task_calibration_configuration.auto_approve_threshold)
+    ? task_calibration_configuration.auto_approve_threshold
+    : 0.90;
+  const human_review_warning_threshold = Number.isFinite(task_calibration_configuration.review_threshold)
+    ? task_calibration_configuration.review_threshold
+    : 0.50;
 
   let evaluated_quality_gate_status = 'needs_review';
   if (calibrated_scaled_probability >= auto_approve_minimum_threshold) {
@@ -96,42 +109,44 @@ function prune_candidate_characters_for_npu(
   candidate_characters_list = [],
   claimed_speaker_name = null,
   surrounding_context_string = '',
-  maximum_options_ceiling = (typeof process !== "undefined" && process.env && process.env.LAYA_MAX_OPTIONS ? parseInt(process.env.LAYA_MAX_OPTIONS, 10) : 32)
+  maximum_options_ceiling = (typeof process !== "undefined" && process.env ? process.env.LAYA_MAX_OPTIONS : 32)
 ) {
-  if (!Array.isArray(candidate_characters_list) || candidate_characters_list.length <= maximum_options_ceiling) {
-    return Array.isArray(candidate_characters_list) ? [...candidate_characters_list] : [];
+  const safe_ceiling = resolve_max_options_ceiling(maximum_options_ceiling, 32);
+  const safe_candidates = Array.isArray(candidate_characters_list)
+    ? candidate_characters_list.filter(single_name => typeof single_name === 'string' && single_name.length > 0)
+    : [];
+  if (safe_candidates.length <= safe_ceiling) {
+    return [...safe_candidates];
   }
 
   const selected_candidate_name_set = new Set();
 
   // 1. Always retain claimed speaker so agreement check remains valid
-  if (claimed_speaker_name && candidate_characters_list.includes(claimed_speaker_name)) {
+  if (typeof claimed_speaker_name === 'string' && safe_candidates.includes(claimed_speaker_name)) {
     selected_candidate_name_set.add(claimed_speaker_name);
   }
 
   // 2. Always retain Narrator if present in the candidate pool
-  const narrator_candidate_name = candidate_characters_list.find(
-    single_name => single_name && single_name.toLowerCase() === 'narrator'
+  const narrator_candidate_name = safe_candidates.find(
+    single_name => single_name.toLowerCase() === 'narrator'
   );
-  if (narrator_candidate_name && selected_candidate_name_set.size < maximum_options_ceiling) {
+  if (narrator_candidate_name && selected_candidate_name_set.size < safe_ceiling) {
     selected_candidate_name_set.add(narrator_candidate_name);
   }
 
   // 3. Prioritize characters mentioned in the surrounding context or spoken line
-  const lower_case_context_string = (surrounding_context_string || '').toLowerCase();
-  for (const single_character_name of candidate_characters_list) {
-    if (selected_candidate_name_set.size >= maximum_options_ceiling) break;
-    if (single_character_name && lower_case_context_string.includes(single_character_name.toLowerCase())) {
+  const lower_case_context_string = String(surrounding_context_string || '').toLowerCase();
+  for (const single_character_name of safe_candidates) {
+    if (selected_candidate_name_set.size >= safe_ceiling) break;
+    if (lower_case_context_string.includes(single_character_name.toLowerCase())) {
       selected_candidate_name_set.add(single_character_name);
     }
   }
 
   // 4. Fill remaining slots from the general candidate list
-  for (const single_character_name of candidate_characters_list) {
-    if (selected_candidate_name_set.size >= maximum_options_ceiling) break;
-    if (single_character_name) {
-      selected_candidate_name_set.add(single_character_name);
-    }
+  for (const single_character_name of safe_candidates) {
+    if (selected_candidate_name_set.size >= safe_ceiling) break;
+    selected_candidate_name_set.add(single_character_name);
   }
 
   return Array.from(selected_candidate_name_set);
@@ -222,11 +237,17 @@ function read_logged_decisions_from_file(log_file_path) {
   if (!filesystem_module.existsSync(log_file_path)) return [];
   try {
     const file_contents_string = filesystem_module.readFileSync(log_file_path, 'utf8');
-    return file_contents_string
-      .split('\n')
-      .map(single_line_string => single_line_string.trim())
-      .filter(Boolean)
-      .map(single_line_string => JSON.parse(single_line_string));
+    const parsed_records = [];
+    for (const raw_line of file_contents_string.split('\n')) {
+      const trimmed_line = raw_line.trim();
+      if (!trimmed_line) continue;
+      try {
+        parsed_records.push(JSON.parse(trimmed_line));
+      } catch (line_parse_error) {
+        console.warn('LayaQCPipeline: Skipping corrupt JSONL line', line_parse_error.message);
+      }
+    }
+    return parsed_records;
   } catch (file_read_exception) {
     console.warn('LayaQCPipeline: Failed to read calibration log', file_read_exception.message);
     return [];
@@ -234,8 +255,8 @@ function read_logged_decisions_from_file(log_file_path) {
 }
 
 /**
- * WHAT: Retroactively updates a logged decision with human ground truth verdict.
- * WHY:  Supports Phase 2 user review feedback loops.
+ * WHAT: Retroactively updates a logged decision with human ground truth verdict atomically.
+ * WHY:  Supports Phase 2 user review feedback loops without corrupting the log on crash or single bad line.
  */
 function update_human_verdict_in_log_file(log_file_path, record_identifier, verdict_boolean, notes_string = null) {
   if (!filesystem_module.existsSync(log_file_path)) return false;
@@ -244,17 +265,25 @@ function update_human_verdict_in_log_file(log_file_path, record_identifier, verd
     let was_record_updated = false;
 
     const transformed_lines_list = raw_lines_list.map(single_line_string => {
-      const parsed_record = JSON.parse(single_line_string);
-      if (parsed_record.id === record_identifier) {
-        parsed_record.human_verdict = verdict_boolean;
-        if (notes_string) parsed_record.notes = notes_string;
-        was_record_updated = true;
+      try {
+        const parsed_record = JSON.parse(single_line_string);
+        if (parsed_record && parsed_record.id === record_identifier) {
+          was_record_updated = true;
+          const updated_record = {
+            ...parsed_record,
+            human_verdict: verdict_boolean,
+            ...(notes_string ? { notes: notes_string } : {})
+          };
+          return JSON.stringify(updated_record);
+        }
+        return single_line_string;
+      } catch (_) {
+        return single_line_string;
       }
-      return JSON.stringify(parsed_record);
     });
 
     if (was_record_updated) {
-      filesystem_module.writeFileSync(log_file_path, transformed_lines_list.join('\n') + '\n', 'utf8');
+      write_file_atomically(log_file_path, transformed_lines_list.join('\n') + '\n');
     }
     return was_record_updated;
   } catch (file_write_exception) {
@@ -264,23 +293,33 @@ function update_human_verdict_in_log_file(log_file_path, record_identifier, verd
 }
 
 /**
- * WHAT: Dispatches a question payload to Laya /decide endpoint over HTTP.
- * WHY:  Encapsulates network request latency measurement and error modeling.
+ * WHAT: Dispatches a question payload to Laya /decide endpoint over HTTP with an explicit timeout.
+ * WHY:  Encapsulates network request latency measurement and prevents hung endpoints from stalling callers.
  */
-async function dispatch_laya_query_request(endpoint_base_url, state_payload, questions_payload) {
+async function dispatch_laya_query_request(endpoint_base_url, state_payload, questions_payload, timeout_ms = LAYA_QUERY_TIMEOUT_MS) {
   const start_timestamp_ms = performance.now();
   try {
-    const clean_endpoint_string = endpoint_base_url.replace(/\/+$/, '');
+    const clean_endpoint_string = String(endpoint_base_url || '').replace(/\/+$/, '');
+    let is_port_8700 = false;
+    try {
+      is_port_8700 = new URL(clean_endpoint_string).port === '8700';
+    } catch (_) {
+      is_port_8700 = false;
+    }
+
     const target_request_url = clean_endpoint_string.endsWith('/v1/systemone') || clean_endpoint_string.endsWith('/decide')
       ? clean_endpoint_string
-      : (clean_endpoint_string.includes('8700') || clean_endpoint_string.endsWith('/v1')
+      : (is_port_8700 || clean_endpoint_string.endsWith('/v1')
           ? (clean_endpoint_string.endsWith('/v1') ? `${clean_endpoint_string}/systemone` : `${clean_endpoint_string}/v1/systemone`)
           : `${clean_endpoint_string}/decide`);
 
     const network_response = await fetch(target_request_url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ state: state_payload, questions: questions_payload })
+      body: JSON.stringify({ state: state_payload, questions: questions_payload }),
+      signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+        ? AbortSignal.timeout(timeout_ms)
+        : undefined
     });
 
     if (!network_response.ok) {
@@ -478,10 +517,10 @@ class LayaQCPipeline {
       candidateCharacters,
       qwenSpeaker,
       `${precedingText || ''} ${spokenText || ''}`,
-      (typeof process !== "undefined" && process.env && process.env.LAYA_MAX_OPTIONS ? parseInt(process.env.LAYA_MAX_OPTIONS, 10) : 32)
+      resolve_max_options_ceiling(typeof process !== "undefined" && process.env ? process.env.LAYA_MAX_OPTIONS : 32, 32)
     );
 
-    const criteria_map = {};
+    const criteria_map = Object.create(null);
     for (const single_character_name of safe_candidates_list) {
       if (single_character_name.toLowerCase() === 'narrator') {
         criteria_map[single_character_name] = 'narrative exposition, scene description, setting, third-person commentary';
@@ -503,11 +542,13 @@ class LayaQCPipeline {
     const laya_response = await this._queryLaya(narrow_state_string, questions_payload);
     const answer_object = laya_response.answers[question_key] || {};
     const laya_choice = answer_object.choice || safe_candidates_list[0] || 'Narrator';
-    const raw_confidence_probability = typeof answer_object.confidence === 'number' ? answer_object.confidence : 0.5;
+    const raw_confidence_probability = typeof answer_object.confidence === 'number' && Number.isFinite(answer_object.confidence)
+      ? answer_object.confidence
+      : 0.5;
 
     const is_agreement = Boolean(
-      qwenSpeaker &&
-      laya_choice &&
+      typeof qwenSpeaker === 'string' &&
+      typeof laya_choice === 'string' &&
       qwenSpeaker.trim().toLowerCase() === laya_choice.trim().toLowerCase()
     );
 

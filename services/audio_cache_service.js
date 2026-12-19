@@ -44,6 +44,32 @@ function compute_take_content_hash(task_parameters) {
         .map((key_string) => `${key_string.toLowerCase()}:${String(task_parameters.phonetic_overrides[key_string]).toLowerCase()}`)
         .join(";")
     : "";
+  const normalized_director_note = (task_parameters.director_note || "").trim().toLowerCase();
+  const normalized_anchor_path = (task_parameters.anchor_path || "").trim().toLowerCase();
+  const normalized_pipeline_rev = (task_parameters.pipeline_rev || "").trim().toLowerCase();
+  const normalized_is_whisper = task_parameters.is_whisper ? "1" : "";
+  const normalized_auk08_emotion = (task_parameters.auk08_emotion || "").trim().toLowerCase();
+  const normalized_is_narrator = task_parameters.is_narrator ? "1" : "";
+  const normalized_generation_seconds =
+    typeof task_parameters.gen_seconds === "number" && task_parameters.gen_seconds > 0
+      ? String(task_parameters.gen_seconds)
+      : "";
+
+  // WHAT: Appending optional directorial, anchor, and AuK Pass 2 parameters only when non-empty.
+  // WHY:  Prevents stale cache hits when toggling whisper, AuK emotion, narrator flag, or manual
+  //       duration while keeping legacy cache hashes 100% identical when those fields are unset.
+  const optional_extension_fields = [
+    normalized_director_note,
+    normalized_anchor_path,
+    normalized_pipeline_rev,
+    normalized_is_whisper,
+    normalized_auk08_emotion,
+    normalized_is_narrator,
+    normalized_generation_seconds
+  ];
+  const extra_suffix = optional_extension_fields.some(Boolean)
+    ? `|${optional_extension_fields.join("|")}`
+    : "";
 
   const canonical_payload_representation = [
     normalized_text_content,
@@ -64,7 +90,7 @@ function compute_take_content_hash(task_parameters) {
     normalized_inject_breath,
     normalized_energy_level,
     normalized_phonetics
-  ].join("|");
+  ].join("|") + extra_suffix;
 
   return crypto
     .createHash("sha256")

@@ -38,6 +38,7 @@ function split_segment_at_quote_boundaries(source_segment) {
   }
 
   const split_segments_list = [];
+  const base_index_position = Number.isFinite(source_segment.index_position) ? source_segment.index_position : 0;
 
   for (let part_index = 0; part_index < quote_delimited_parts.length; part_index++) {
     const raw_text_part = quote_delimited_parts[part_index].trim();
@@ -45,16 +46,29 @@ function split_segment_at_quote_boundaries(source_segment) {
 
     const is_dialogue_block = raw_text_part.startsWith('"') && raw_text_part.endsWith('"');
     const clean_text_content = is_dialogue_block ? raw_text_part.replace(/^"|"$/g, '').trim() : raw_text_part;
+    if (!clean_text_content) continue;
+
+    const derived_segment_id = typeof source_segment.id === "string" && source_segment.id.trim()
+      ? `${source_segment.id}_part_${split_segments_list.length + 1}`
+      : undefined;
 
     split_segments_list.push(Object.freeze({
-      index_position: 0,
+      ...source_segment,
+      ...(derived_segment_id ? { id: derived_segment_id } : {}),
+      index_position: base_index_position + split_segments_list.length,
       type: is_dialogue_block ? "dialogue" : "narrator",
       speaker: is_dialogue_block ? (source_segment.speaker || "Unknown") : "Narrator",
       text: clean_text_content,
-      direction: source_segment.direction || (is_dialogue_block ? "steady delivery" : "neutral attribution tone"),
+      direction: is_dialogue_block
+        ? (source_segment.direction || "steady delivery")
+        : "neutral attribution tone",
       audioPath: null,
       audioVersions: Object.freeze([])
     }));
+  }
+
+  if (split_segments_list.length <= 1) {
+    return null;
   }
 
   return Object.freeze(split_segments_list);

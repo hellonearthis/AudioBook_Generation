@@ -6,7 +6,9 @@
 // WHY: Deciding emotion per line independently causes abrupt, jarring jumps in vocal acting.
 //      Real dramatic performance follows build-ups, sustained tension, and gradual decay.
 
-const { extract_and_translate_paralinguistic_cues } = require("./audio_prompt_formatter");
+const resolve_paralinguistic_cues_extractor = typeof require === "function"
+  ? require("./audio_prompt_formatter").extract_and_translate_paralinguistic_cues
+  : (typeof window !== "undefined" ? window.extract_and_translate_paralinguistic_cues : null);
 
 /**
  * WHAT: Discrete 5-tier intensity taxonomy mapping canonical emotions to specific vocal adjectives.
@@ -145,12 +147,19 @@ function resolve_emotional_intensity_band(canonical_emotion, intensity_value_zer
  * @returns {number} Updated intensity value bounded strictly between 0.0 and 1.0.
  */
 function update_character_emotional_intensity(parameters_payload) {
-  const previous_intensity = Math.max(0.0, Math.min(1.0, parameters_payload.previous_intensity ?? 0.2));
-  const baseline_intensity = Math.max(0.0, Math.min(1.0, parameters_payload.baseline_intensity ?? 0.2));
-  const trigger_strength = parameters_payload.trigger_strength || 0.0;
-  const lines_since = Math.max(1, parameters_payload.lines_since_last_trigger || 1);
-  const decay_rate = parameters_payload.decay_rate_per_line ?? 0.15;
-  const max_jump = parameters_payload.max_adjacent_jump ?? 0.30;
+  const safe_params = parameters_payload && typeof parameters_payload === "object" ? parameters_payload : {};
+  const clamp_unit = (value, fallback) => {
+    const num = Number.isFinite(value) ? value : fallback;
+    return Math.max(0.0, Math.min(1.0, num));
+  };
+
+  const previous_intensity = clamp_unit(safe_params.previous_intensity, 0.2);
+  const baseline_intensity = clamp_unit(safe_params.baseline_intensity, 0.2);
+  const trigger_strength = Number.isFinite(safe_params.trigger_strength) ? safe_params.trigger_strength : 0.0;
+  const raw_lines_since = safe_params.lines_since_last_trigger;
+  const lines_since = Number.isFinite(raw_lines_since) ? Math.max(0, raw_lines_since) : 1;
+  const decay_rate = clamp_unit(safe_params.decay_rate_per_line, 0.15);
+  const max_jump = Number.isFinite(safe_params.max_adjacent_jump) ? Math.max(0.0, safe_params.max_adjacent_jump) : 0.30;
 
   // WHAT: Pull previous level back toward the baseline based on elapsed lines.
   // WHY: Without decay, a character who got furious remains furious indefinitely.
@@ -161,7 +170,7 @@ function update_character_emotional_intensity(parameters_payload) {
 
   // WHAT: Apply smoothing clamp unless the line's trigger was explicitly explosive (|trigger| >= 0.4).
   let smoothed_level = raw_new_level;
-  const effective_max_jump = max_jump * lines_since;
+  const effective_max_jump = max_jump * Math.max(1, lines_since);
   if (Math.abs(trigger_strength) < 0.40) {
     const jump_delta = raw_new_level - previous_intensity;
     if (jump_delta > effective_max_jump) {
@@ -274,8 +283,13 @@ function build_auk_clone_instruction(options) {
 
   // WHAT: Extract any inline bracketed or asterisk-wrapped paralinguistic cues ([laughs], [sighs], etc.).
   // WHY: AuK does not take raw bracketed tokens in text; it interprets natural language performance instructions.
-  const paralinguistic_result = extract_and_translate_paralinguistic_cues(dialogue_text);
-  const clean_dialogue_text = paralinguistic_result.sanitized_dialogue_text || dialogue_text.trim();
+  const safe_dialogue_text = typeof dialogue_text === "string" ? dialogue_text : "";
+  const paralinguistic_result = resolve_paralinguistic_cues_extractor
+    ? resolve_paralinguistic_cues_extractor(safe_dialogue_text)
+    : { sanitized_dialogue_text: safe_dialogue_text.trim(), descriptive_performance_cues: [], has_paralinguistic_cues: false };
+  const clean_dialogue_text = paralinguistic_result.has_paralinguistic_cues
+    ? paralinguistic_result.sanitized_dialogue_text
+    : (paralinguistic_result.sanitized_dialogue_text || safe_dialogue_text.trim());
 
   // Combine extracted natural language cues with any explicit additional cues
   const combined_paralinguistic_cues = [
@@ -347,13 +361,21 @@ function get_calibrated_drift_threshold(intensity_band) {
   }
 }
 
-module.exports = {
-  EMOTIONAL_INTENSITY_BANDS_TABLE,
-  map_intensity_value_to_band_number,
-  resolve_emotional_intensity_band,
-  update_character_emotional_intensity,
-  resolve_relationship_emotional_baseline,
-  compile_auk_emotional_instruction,
-  build_auk_clone_instruction,
-  get_calibrated_drift_threshold
-};
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = {
+    EMOTIONAL_INTENSITY_BANDS_TABLE,
+    map_intensity_value_to_band_number,
+    resolve_emotional_intensity_band,
+    update_character_emotional_intensity,
+    resolve_relationship_emotional_baseline,
+    compile_auk_emotional_instruction,
+    build_auk_clone_instruction,
+    get_calibrated_drift_threshold
+  };
+}
+
+if (typeof window !== "undefined") {
+  window.build_auk_clone_instruction = build_auk_clone_instruction;
+  window.compile_auk_emotional_instruction = compile_auk_emotional_instruction;
+  window.resolve_emotional_intensity_band = resolve_emotional_intensity_band;
+}

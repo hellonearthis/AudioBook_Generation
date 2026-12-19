@@ -268,7 +268,7 @@ if (-not $llama_is_running) {
             Start-Process -FilePath "powershell.exe" -ArgumentList "-ExecutionPolicy Bypass -NoExit -File `"$llama_launcher_path`"" -WorkingDirectory $llama_dir
         }
         elseif ($llama_launcher_path.EndsWith("llama-server.exe", [System.StringComparison]::OrdinalIgnoreCase)) {
-            $direct_llama_args = "-ngl 99 -c 32768 -ctk f8_e4m3 -ctv f8_e4m3 --flash-attn on --host 127.0.0.1 --port 8081 --sleep-idle-seconds 10"
+            $direct_llama_args = "-ngl 99 -c 32768 -ctk f8_e4m3 -ctv f8_e4m3 --flash-attn on --spec-type ngram-simple --spec-ngram-simple-size-n 4 --spec-ngram-simple-size-m 16 --cache-reuse 256 --host 127.0.0.1 --port 8081 --sleep-idle-seconds 10"
             Start-Process -FilePath "cmd.exe" -ArgumentList "/k `"`"$llama_launcher_path`" $direct_llama_args`"" -WorkingDirectory $llama_dir
         }
         else {

@@ -22,6 +22,11 @@ const {
   verify_cross_character_identity_margin
 } = require("./voice_drift_qc_service");
 
+const { write_json_file_atomically } = require("./atomic_file_service");
+const { resolve_safe_workspace_path } = require("./path_safety_service");
+
+const DIRECTION_EMOTION_KEYWORD_REGEX = /\b(angry|anger|fear|fearful|sad|sadness|happy|joy|whisper|excited|calm)\b/i;
+
 /**
  * WHAT: Standard standardized audition sentences across different lengths and delivery styles.
  * WHY: Fixed text ensures that observed acoustic variations derive purely from delivery
@@ -178,16 +183,14 @@ function derive_character_capability_caps(calibrated_emotion_grid) {
 
   for (const emotion_key of Object.keys(calibrated_emotion_grid)) {
     const bands_record = calibrated_emotion_grid[emotion_key] || {};
-    let highest_passing_band = 1;
+    let highest_passing_band = 0;
 
     for (let band_num = 1; band_num <= 5; band_num++) {
       const cell_data = bands_record[`band_${band_num}`] || bands_record[String(band_num)];
-      if (cell_data) {
-        if (typeof cell_data.identity_similarity_score === "number") {
+      if (cell_data && cell_data.passed) {
+        highest_passing_band = Math.max(highest_passing_band, band_num);
+        if (typeof cell_data.identity_similarity_score === "number" && Number.isFinite(cell_data.identity_similarity_score)) {
           observed_similarities_by_band[band_num].push(cell_data.identity_similarity_score);
-        }
-        if (cell_data.passed) {
-          highest_passing_band = Math.max(highest_passing_band, band_num);
         }
       }
     }
@@ -241,15 +244,16 @@ function derive_character_capability_caps(calibrated_emotion_grid) {
  * }>}
  */
 function remap_staging_intensity_for_character(staging_request) {
-  const emotion_key = (staging_request.emotion || "neutral").trim().toLowerCase();
-  const profile = staging_request.calibration_profile || {};
+  const safe_request = staging_request && typeof staging_request === "object" ? staging_request : {};
+  const emotion_key = String(safe_request.emotion || "neutral").trim().toLowerCase();
+  const profile = safe_request.calibration_profile || {};
   const caps_table = profile.capped_maximum_band_by_emotion || {};
 
-  const requested_band = staging_request.requested_band
-    ? staging_request.requested_band
-    : map_intensity_value_to_band_number(staging_request.requested_intensity ?? 0.3);
+  const requested_band = safe_request.requested_band
+    ? safe_request.requested_band
+    : map_intensity_value_to_band_number(safe_request.requested_intensity ?? 0.3);
 
-  const maximum_permitted_band = caps_table[emotion_key] !== undefined
+  const maximum_permitted_band = Object.hasOwn(caps_table, emotion_key)
     ? caps_table[emotion_key]
     : 5; // Default unconstrained
 
@@ -289,8 +293,12 @@ function remap_staging_intensity_for_character(staging_request) {
  * @returns {string} Absolute path to profile JSON.
  */
 function resolve_character_calibration_profile_path(workspace_directory_path, project_name, character_name) {
-  const standardized_character_name = (character_name || "character").toLowerCase().replace(/\s+/g, "_");
-  return path_library.join(
+  const standardized_character_name = String(character_name || "character")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "") || "character";
+  return resolve_safe_workspace_path(
     workspace_directory_path,
     project_name,
     "audio",
@@ -333,11 +341,7 @@ function load_character_calibration_profile(workspace_directory_path, project_na
 function save_character_calibration_profile(workspace_directory_path, project_name, character_name, profile_payload) {
   try {
     const profile_path = resolve_character_calibration_profile_path(workspace_directory_path, project_name, character_name);
-    const parent_dir = path_library.dirname(profile_path);
-    if (!filesystem_library.existsSync(parent_dir)) {
-      filesystem_library.mkdirSync(parent_dir, { recursive: true });
-    }
-    filesystem_library.writeFileSync(profile_path, JSON.stringify(profile_payload, null, 2), "utf-8");
+    write_json_file_atomically(profile_path, profile_payload, 2);
     return true;
   } catch (error) {
     console.error("Failed to save character calibration profile:", error);
@@ -395,9 +399,9 @@ function extract_calibration_candidate_lines_from_manuscript(
       continue;
     }
 
-    const segment_speaker = (segment.speaker || segment.character || "").trim().toLowerCase();
+    const segment_speaker = String(segment.speaker || segment.character || "").trim().toLowerCase();
     if (normalized_target_character && segment_speaker !== normalized_target_character) {
-      if (!segment_speaker.includes(normalized_target_character) && !normalized_target_character.includes(segment_speaker)) {
+      if (!segment_speaker || (!segment_speaker.includes(normalized_target_character) && !normalized_target_character.includes(segment_speaker))) {
         continue;
       }
     }
@@ -407,10 +411,10 @@ function extract_calibration_candidate_lines_from_manuscript(
       continue;
     }
 
-    const segment_raw_emotion = (
+    const segment_raw_emotion = String(
       segment.emotion ||
       segment.primary_emotion ||
-      (segment.direction && segment.direction.match(/\b(angry|anger|fear|fearful|sad|sadness|happy|joy|whisper|excited|calm)\b/i)?.[1]) ||
+      (typeof segment.direction === "string" && segment.direction.match(DIRECTION_EMOTION_KEYWORD_REGEX)?.[1]) ||
       ""
     ).toLowerCase();
 
@@ -421,7 +425,7 @@ function extract_calibration_candidate_lines_from_manuscript(
     }
 
     let segment_band = segment.intensity_band || segment.band;
-    if (typeof segment_band !== "number" && typeof segment.intensity === "number") {
+    if (typeof segment_band !== "number" && typeof segment.intensity === "number" && Number.isFinite(segment.intensity)) {
       segment_band = map_intensity_value_to_band_number(segment.intensity);
     }
 
@@ -436,8 +440,8 @@ function extract_calibration_candidate_lines_from_manuscript(
       line_id: segment.id || segment.line_id || `line_${segment_index + 1}`,
       speaker: segment.speaker || segment.character,
       text: text_content,
-      emotion: segment_raw_emotion || normalized_target_emotion || "neutral",
-      band: segment_band || target_band_number || 1,
+      emotion: segment_raw_emotion || "neutral",
+      band: typeof segment_band === "number" ? segment_band : 1,
       direction: segment.direction || "",
       character_length: text_content.length
     });
@@ -473,13 +477,17 @@ function register_voice_calibration_handlers(ipcMain) {
   });
 
   ipcMain.handle("calibration:get-profile", async (ipc_event_context, request_arguments) => {
-    const { workspace_directory_path, project_name, character_name } = request_arguments;
-    const profile = load_character_calibration_profile(workspace_directory_path, project_name, character_name);
-    return { success: Boolean(profile), profile };
+    const { workspace_directory_path, project_name, character_name } = request_arguments || {};
+    try {
+      const profile = load_character_calibration_profile(workspace_directory_path, project_name, character_name);
+      return { success: Boolean(profile), profile };
+    } catch (error) {
+      return { success: false, error: error.message, profile: null };
+    }
   });
 
   ipcMain.handle("calibration:save-profile", async (ipc_event_context, request_arguments) => {
-    const { workspace_directory_path, project_name, character_name, profile } = request_arguments;
+    const { workspace_directory_path, project_name, character_name, profile } = request_arguments || {};
     const saved = save_character_calibration_profile(workspace_directory_path, project_name, character_name, profile);
     return { success: saved };
   });

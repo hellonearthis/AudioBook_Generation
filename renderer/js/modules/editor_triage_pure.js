@@ -14,13 +14,17 @@ const CONFIDENCE_DOUBT_THRESHOLD = 0.70;
  * @returns {boolean} True if the line is doubtful or flagged.
  */
 function is_segment_doubtful(script_segment_record) {
-  if (!script_segment_record) return false;
+  if (!script_segment_record || typeof script_segment_record !== 'object') return false;
   if (Boolean(script_segment_record.is_flagged)) return true;
-  if (typeof script_segment_record.confidence === 'number' && script_segment_record.confidence < CONFIDENCE_DOUBT_THRESHOLD) return true;
-  if (!script_segment_record.speaker) return true;
+  if (typeof script_segment_record.confidence === 'number') {
+    if (!Number.isFinite(script_segment_record.confidence) || script_segment_record.confidence < CONFIDENCE_DOUBT_THRESHOLD) {
+      return true;
+    }
+  }
+  if (typeof script_segment_record.speaker !== 'string') return true;
 
   const lower_speaker_name = script_segment_record.speaker.toLowerCase().trim();
-  if (lower_speaker_name === 'unknown' || lower_speaker_name === 'character') return true;
+  if (!lower_speaker_name || lower_speaker_name === 'unknown' || lower_speaker_name === 'character') return true;
 
   return false;
 }
@@ -50,10 +54,16 @@ function find_next_doubtful_segment_index(segments_list = [], starting_index_pos
   if (!Array.isArray(segments_list) || segments_list.length === 0) return -1;
 
   const total_segments_count = segments_list.length;
-  const normalized_start_index = Math.max(0, starting_index_position);
+  const finite_step = Number.isFinite(step_direction_integer) && step_direction_integer !== 0
+    ? (step_direction_integer > 0 ? 1 : -1)
+    : 1;
+  const normalized_start_index = Number.isFinite(starting_index_position)
+    ? Math.max(0, Math.floor(starting_index_position))
+    : 0;
 
   for (let offset = 1; offset <= total_segments_count; offset++) {
-    const candidate_index = (normalized_start_index + (offset * step_direction_integer) + (total_segments_count * 10)) % total_segments_count;
+    const raw_index = normalized_start_index + (offset * finite_step);
+    const candidate_index = ((raw_index % total_segments_count) + total_segments_count) % total_segments_count;
     if (is_segment_doubtful(segments_list[candidate_index])) {
       return candidate_index;
     }
@@ -70,10 +80,16 @@ function find_next_doubtful_segment_index(segments_list = [], starting_index_pos
  * @returns {'red'|'yellow'|'green'} Discrete confidence tier.
  */
 function classify_segment_confidence_tier(script_segment_record) {
+  if (!script_segment_record || typeof script_segment_record !== 'object') {
+    return 'red';
+  }
   if (is_segment_doubtful(script_segment_record)) {
     return 'red';
   }
-  if (script_segment_record && typeof script_segment_record.confidence === 'number' && script_segment_record.confidence < CONFIDENCE_HIGH_THRESHOLD) {
+  if (
+    typeof script_segment_record.confidence === 'number' &&
+    (!Number.isFinite(script_segment_record.confidence) || script_segment_record.confidence < CONFIDENCE_HIGH_THRESHOLD)
+  ) {
     return 'yellow';
   }
   return 'green';

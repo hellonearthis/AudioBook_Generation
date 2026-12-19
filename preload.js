@@ -259,6 +259,26 @@ contextBridge.exposeInMainWorld("audiobook_api", {
     return ipcRenderer.invoke("audio:reset-queue");
   },
 
+  // WHAT: Pause sequential ComfyUI queue dispatch after the active job finishes.
+  pause_audio_queue: () => {
+    return ipcRenderer.invoke("audio:pause-queue");
+  },
+
+  // WHAT: Resume sequential ComfyUI queue dispatch.
+  resume_audio_queue: () => {
+    return ipcRenderer.invoke("audio:resume-queue");
+  },
+
+  // WHAT: Remove a single pending entry from the ComfyUI queue.
+  remove_audio_queue_item: (task_id, index_position) => {
+    return ipcRenderer.invoke("audio:remove-queue-item", { task_id, index_position });
+  },
+
+  // WHAT: Interrupt active ComfyUI GPU job and optionally clear all pending queue entries.
+  stop_and_clear_audio_queue: (options = {}) => {
+    return ipcRenderer.invoke("audio:stop-and-clear-queue", options);
+  },
+
   // WHAT: Subscribes to warning events emitted during LLM requests.
   // WHY: Allows the frontend to display context or loading warnings in the UI.
   subscribe_to_lm_studio_warnings: (callback_function_for_warnings) => {
@@ -512,6 +532,11 @@ contextBridge.exposeInMainWorld("audiobook_api", {
     return ipcRenderer.invoke("mastering:normalize-all-takes", options);
   },
 
+  // WHAT: Exports an illustrated MP4 storyboard preview using resolved scene/line images over audio.
+  export_storyboard_mp4: (options) => {
+    return ipcRenderer.invoke("mastering:export-storyboard-mp4", options);
+  },
+
   // WHAT: Scans manuscript for rare capitalized words, proper nouns, and acronyms for pronunciation review.
   // WHY: Discovers fantasy names and unusual terms before synthesis begins.
   scan_manuscript_rare_tokens: (text, options) => {
@@ -726,6 +751,21 @@ contextBridge.exposeInMainWorld("audiobook_api", {
   // WHAT: Opens native OS file dialog to select reference audio file (.wav, .mp3, .m4a, .flac, .ogg).
   select_audio_file: () => {
     return ipcRenderer.invoke("dialog:select-audio-file");
+  },
+
+  // WHAT: Opens native OS file dialog to select a visual image (.png, .jpg, .jpeg, .webp, .gif, .bmp).
+  select_image_file: () => {
+    return ipcRenderer.invoke("dialog:select-image-file");
+  },
+
+  // WHAT: Exports resolved storyboard visual manifest as JSON or CSV via Save dialog.
+  export_storyboard_manifest: (payload) => {
+    return ipcRenderer.invoke("visuals:export-manifest", payload);
+  },
+
+  // WHAT: Sends a visual cue/prompt to ComfyUI to render a scene/line image into <project>/visuals/.
+  generate_comfyui_visual_image: (payload) => {
+    return ipcRenderer.invoke("visuals:generate-comfyui-image", payload);
   },
 
   // WHAT: Retrieves list of standardized phonetic tuning test phrases.

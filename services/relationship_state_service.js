@@ -48,9 +48,16 @@ const CANONICAL_RELATIONSHIP_POWER_DYNAMICS_LIST = POWER_DYNAMICS;
 // WHAT: Generating standard lowercase snake_case pair identifier for two characters.
 // WHY: Keeps pair IDs consistent regardless of which character is passed first (e.g. josh_maren).
 function generate_canonical_relationship_pair_identifier(first_character_name, second_character_name) {
-  const normalized_first_name = (first_character_name || "").toLowerCase().replace(/[\s-]+/g, "_").trim();
-  const normalized_second_name = (second_character_name || "").toLowerCase().replace(/[\s-]+/g, "_").trim();
+  const normalized_first_name = String(first_character_name || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+  const normalized_second_name = String(second_character_name || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
   return [normalized_first_name, normalized_second_name].sort().join("_");
+}
+
+function get_state_boundary_segment(state_entry) {
+  if (!state_entry || typeof state_entry !== "object") return 0;
+  if (Number.isInteger(state_entry.from_segment)) return state_entry.from_segment;
+  if (state_entry.from && Number.isInteger(state_entry.from.segment)) return state_entry.from.segment;
+  return 0;
 }
 
 // WHAT: Resolving the active relationship state between two characters at a specific segment index.
@@ -102,41 +109,33 @@ function resolve_active_relationship_state_at_segment({
 
   // WHAT: Checking if the record uses modern chronological states timeline or legacy flat fields.
   // WHY: Backwards compatibility allows projects created under older schemas to function seamlessly.
-  const states_timeline_list = Array.isArray(matched_relationship_record.states)
-    ? matched_relationship_record.states
-    : [
-        {
-          from_segment: 0,
-          relation_type: matched_relationship_record.relation_type || "unknown",
-          relation_tone: matched_relationship_record.relation_tone || "neutral",
-          status: matched_relationship_record.status || "current",
-          power_dynamic: matched_relationship_record.power_dynamic || "equal",
-          trigger: null
-        }
-      ];
+  const legacy_fallback_state = {
+    from_segment: 0,
+    relation_type: matched_relationship_record.relation_type || "unknown",
+    relation_tone: matched_relationship_record.relation_tone || "neutral",
+    status: matched_relationship_record.status || "current",
+    power_dynamic: matched_relationship_record.power_dynamic || "equal",
+    trigger: null
+  };
+  const states_timeline_list =
+    Array.isArray(matched_relationship_record.states) && matched_relationship_record.states.length > 0
+      ? matched_relationship_record.states.filter((entry) => entry && typeof entry === "object")
+      : [legacy_fallback_state];
+  const effective_states_list = states_timeline_list.length > 0 ? states_timeline_list : [legacy_fallback_state];
 
   // WHAT: Sorting states chronologically by starting segment boundary.
   // WHY: Guarantees that iterative state searches evaluate historical transitions in sequence.
-  const sorted_states_list = [...states_timeline_list].sort((first_state_entry, second_state_entry) => {
-    const first_segment_index = Number.isInteger(first_state_entry.from_segment)
-      ? first_state_entry.from_segment
-      : (first_state_entry.from?.segment || 0);
-    const second_segment_index = Number.isInteger(second_state_entry.from_segment)
-      ? second_state_entry.from_segment
-      : (second_state_entry.from?.segment || 0);
-    return first_segment_index - second_segment_index;
-  });
+  const sorted_states_list = [...effective_states_list].sort(
+    (first_state_entry, second_state_entry) =>
+      get_state_boundary_segment(first_state_entry) - get_state_boundary_segment(second_state_entry)
+  );
 
   // WHAT: Selecting the latest state that took effect on or before the current segment.
   // WHY: If Josh discovers the forged will at line 214, lines 214+ inherit 'tense', while line 50 stays 'warm'.
   let active_resolved_state_record = sorted_states_list[0];
   for (let state_counter = 0; state_counter < sorted_states_list.length; state_counter++) {
     const candidate_state_record = sorted_states_list[state_counter];
-    const candidate_segment_boundary = Number.isInteger(candidate_state_record.from_segment)
-      ? candidate_state_record.from_segment
-      : (candidate_state_record.from?.segment || 0);
-
-    if (candidate_segment_boundary <= current_segment_index_number) {
+    if (get_state_boundary_segment(candidate_state_record) <= current_segment_index_number) {
       active_resolved_state_record = candidate_state_record;
     } else {
       break;
@@ -159,71 +158,74 @@ function resolve_active_relationship_state_at_segment({
 function merge_relationship_state_deltas({
   existing_relationships_list = [],
   incoming_relationship_changes_list = []
-}) {
+} = {}) {
   const safe_existing_list = Array.isArray(existing_relationships_list) ? existing_relationships_list : [];
   const safe_incoming_changes = Array.isArray(incoming_relationship_changes_list) ? incoming_relationship_changes_list : [];
-  const updated_relationships_list = [...safe_existing_list];
+
+  // WHAT: Build immutable cloned map keyed by canonical pair ID for O(1) lookup without mutating callers.
+  const entries_by_pair_id = new Map();
+  const ordered_pair_ids = [];
+  for (const existing_entry of safe_existing_list) {
+    if (!existing_entry || typeof existing_entry !== "object") continue;
+    const char_a = existing_entry.a || existing_entry.char_a || "";
+    const char_b = existing_entry.b || existing_entry.char_b || "";
+    const entry_id = existing_entry.id || generate_canonical_relationship_pair_identifier(char_a, char_b);
+    const cloned_states = Array.isArray(existing_entry.states)
+      ? existing_entry.states.map((s) => ({ ...s }))
+      : [
+          {
+            from_segment: 0,
+            relation_type: existing_entry.relation_type || "unknown",
+            relation_tone: existing_entry.relation_tone || "neutral",
+            status: existing_entry.status || "current",
+            power_dynamic: existing_entry.power_dynamic || "equal",
+            trigger: null
+          }
+        ];
+    if (!entries_by_pair_id.has(entry_id)) {
+      ordered_pair_ids.push(entry_id);
+    }
+    entries_by_pair_id.set(entry_id, {
+      ...existing_entry,
+      id: entry_id,
+      states: cloned_states
+    });
+  }
 
   for (let change_counter = 0; change_counter < safe_incoming_changes.length; change_counter++) {
     const incoming_change_record = safe_incoming_changes[change_counter];
-    if (!incoming_change_record || typeof incoming_change_record !== "object") {
-      continue;
-    }
-    const character_a_name = (incoming_change_record.a || incoming_change_record.char_a || "").trim();
-    const character_b_name = (incoming_change_record.b || incoming_change_record.char_b || "").trim();
+    if (!incoming_change_record || typeof incoming_change_record !== "object") continue;
 
-    if (!character_a_name || !character_b_name) {
-      continue;
-    }
+    const character_a_name = String(incoming_change_record.a || incoming_change_record.char_a || "").trim();
+    const character_b_name = String(incoming_change_record.b || incoming_change_record.char_b || "").trim();
+    if (!character_a_name || !character_b_name) continue;
 
     const pair_identifier = incoming_change_record.id || generate_canonical_relationship_pair_identifier(character_a_name, character_b_name);
-    let existing_relationship_entry = updated_relationships_list.find((relationship_candidate) => {
-      const candidate_id = relationship_candidate.id || generate_canonical_relationship_pair_identifier(relationship_candidate.a, relationship_candidate.b);
-      return candidate_id === pair_identifier;
-    });
-
     const new_state_object = {
-      from_segment: Number.isInteger(incoming_change_record.from_segment) ? incoming_change_record.from_segment : 0,
+      from_segment: get_state_boundary_segment(incoming_change_record),
       relation_type: incoming_change_record.relation_type || "unknown",
       relation_tone: incoming_change_record.relation_tone || "neutral",
       status: incoming_change_record.status || "current",
       power_dynamic: incoming_change_record.power_dynamic || "equal",
       trigger: incoming_change_record.trigger || null,
-      evidence: Array.isArray(incoming_change_record.evidence) ? incoming_change_record.evidence : []
+      evidence: Array.isArray(incoming_change_record.evidence) ? [...incoming_change_record.evidence] : []
     };
 
-    if (existing_relationship_entry) {
-      if (!Array.isArray(existing_relationship_entry.states)) {
-        existing_relationship_entry.states = [
-          {
-            from_segment: 0,
-            relation_type: existing_relationship_entry.relation_type || "unknown",
-            relation_tone: existing_relationship_entry.relation_tone || "neutral",
-            status: existing_relationship_entry.status || "current",
-            power_dynamic: existing_relationship_entry.power_dynamic || "equal",
-            trigger: null
-          }
-        ];
-      }
-
-      // Check if a state already exists for this exact segment boundary
-      const existing_state_index = existing_relationship_entry.states.findIndex(
-        (state_candidate) => (state_candidate.from_segment || 0) === new_state_object.from_segment
+    const existing_entry = entries_by_pair_id.get(pair_identifier);
+    if (existing_entry) {
+      const existing_state_index = existing_entry.states.findIndex(
+        (state_candidate) => get_state_boundary_segment(state_candidate) === new_state_object.from_segment
       );
-
-      if (existing_state_index >= 0) {
-        existing_relationship_entry.states[existing_state_index] = {
-          ...existing_relationship_entry.states[existing_state_index],
-          ...new_state_object
-        };
-      } else {
-        existing_relationship_entry.states.push(new_state_object);
-      }
-
-      // Sort states chronologically
-      existing_relationship_entry.states.sort((first_state, second_state) => (first_state.from_segment || 0) - (second_state.from_segment || 0));
+      const next_states = existing_state_index >= 0
+        ? existing_entry.states.map((s, idx) => (idx === existing_state_index ? { ...s, ...new_state_object } : s))
+        : [...existing_entry.states, new_state_object];
+      entries_by_pair_id.set(pair_identifier, {
+        ...existing_entry,
+        states: next_states
+      });
     } else {
-      updated_relationships_list.push({
+      ordered_pair_ids.push(pair_identifier);
+      entries_by_pair_id.set(pair_identifier, {
         id: pair_identifier,
         a: character_a_name,
         b: character_b_name,
@@ -232,7 +234,14 @@ function merge_relationship_state_deltas({
     }
   }
 
-  return updated_relationships_list;
+  // Sort each relationship's states once at the end.
+  return ordered_pair_ids.map((pair_id) => {
+    const entry = entries_by_pair_id.get(pair_id);
+    return {
+      ...entry,
+      states: [...entry.states].sort((a, b) => get_state_boundary_segment(a) - get_state_boundary_segment(b))
+    };
+  });
 }
 
 // -------------------------------------------------------------------------
@@ -242,42 +251,49 @@ function merge_relationship_state_deltas({
 // WHAT: Mapping arbitrary natural language emotion descriptors onto the AuK-08 emotion enum.
 // WHY: AuK-08 post-production emotion morphing only accepts its exact 8 canonical labels.
 //      Any detected whisper is explicitly tagged for the AuK-12 whisper conversion workflow.
-function map_emotion_to_auk08_palette(raw_emotion_string_descriptor, delivery_direction_string_descriptor = "") {
-  const combined_search_text = `${raw_emotion_string_descriptor || ""} ${delivery_direction_string_descriptor || ""}`.toLowerCase();
+const AUK08_EMOTION_KEYWORDS = Object.freeze({
+  whisper: /\b(?:whisper\w*|hushed|under\s+(?:his|her|their|the)?\s*breath|murmur\w*)\b/i,
+  angry: /\b(?:angry|furious|snarl\w*|rage)\b/i,
+  sad: /\b(?:sad|sorrow\w*|grief|melanchol\w*)\b/i,
+  fearful: /\b(?:fear\w*|terror|panic\w*|afraid|trembl\w*)\b/i,
+  excited: /\b(?:excit\w*|eager\w*|enthusias\w*)\b/i,
+  happy: /\b(?:happy|happiness|joy\w*|warmth|laugh\w*)\b/i,
+  surprised: /\b(?:surpris\w*|shock\w*|startl\w*)\b/i,
+  disgusted: /\b(?:disgust\w*|sneer\w*|bitter\w*)\b/i,
+  neutral: /\bneutral\b/i
+});
 
-  // WHAT: Explicit whisper routing check.
-  // WHY: Whispers require specialized acoustic conversion (AuK-12) rather than general pitch/tempo shifts.
-  const is_explicit_whisper_detected =
-    combined_search_text.includes("whisper") ||
-    combined_search_text.includes("hushed") ||
-    combined_search_text.includes("under breath") ||
-    combined_search_text.includes("murmur");
+function map_emotion_to_auk08_palette(raw_emotion_string_descriptor, delivery_direction_string_descriptor = "") {
+  const combined_search_text = `${raw_emotion_string_descriptor || ""} ${delivery_direction_string_descriptor || ""}`;
+
+  // WHAT: Explicit whisper routing check (word-bounded to avoid false matches).
+  const is_explicit_whisper_detected = AUK08_EMOTION_KEYWORDS.whisper.test(combined_search_text);
 
   let canonical_auk_emotion_label = "calm";
   let detected_intensity_score = 0.7;
 
-  if (combined_search_text.includes("angry") || combined_search_text.includes("furious") || combined_search_text.includes("snarl") || combined_search_text.includes("rage")) {
+  if (AUK08_EMOTION_KEYWORDS.angry.test(combined_search_text)) {
     canonical_auk_emotion_label = "angry";
     detected_intensity_score = 0.85;
-  } else if (combined_search_text.includes("sad") || combined_search_text.includes("sorrow") || combined_search_text.includes("grief") || combined_search_text.includes("melanchol")) {
+  } else if (AUK08_EMOTION_KEYWORDS.sad.test(combined_search_text)) {
     canonical_auk_emotion_label = "sad";
     detected_intensity_score = 0.80;
-  } else if (combined_search_text.includes("fear") || combined_search_text.includes("terror") || combined_search_text.includes("panic") || combined_search_text.includes("afraid") || combined_search_text.includes("trembl")) {
+  } else if (AUK08_EMOTION_KEYWORDS.fearful.test(combined_search_text)) {
     canonical_auk_emotion_label = "fearful";
     detected_intensity_score = 0.85;
-  } else if (combined_search_text.includes("excit") || combined_search_text.includes("eager") || combined_search_text.includes("enthusias")) {
+  } else if (AUK08_EMOTION_KEYWORDS.excited.test(combined_search_text)) {
     canonical_auk_emotion_label = "excited";
     detected_intensity_score = 0.80;
-  } else if (combined_search_text.includes("happ") || combined_search_text.includes("joy") || combined_search_text.includes("warmth") || combined_search_text.includes("laugh")) {
+  } else if (AUK08_EMOTION_KEYWORDS.happy.test(combined_search_text)) {
     canonical_auk_emotion_label = "happy";
     detected_intensity_score = 0.75;
-  } else if (combined_search_text.includes("surpris") || combined_search_text.includes("shock") || combined_search_text.includes("startl")) {
+  } else if (AUK08_EMOTION_KEYWORDS.surprised.test(combined_search_text)) {
     canonical_auk_emotion_label = "surprised";
     detected_intensity_score = 0.75;
-  } else if (combined_search_text.includes("disgust") || combined_search_text.includes("sneer") || combined_search_text.includes("bitter")) {
+  } else if (AUK08_EMOTION_KEYWORDS.disgusted.test(combined_search_text)) {
     canonical_auk_emotion_label = "disgusted";
     detected_intensity_score = 0.75;
-  } else if (combined_search_text.includes("neutral")) {
+  } else if (AUK08_EMOTION_KEYWORDS.neutral.test(combined_search_text)) {
     canonical_auk_emotion_label = "neutral";
     detected_intensity_score = 0.50;
   }

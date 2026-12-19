@@ -5,7 +5,8 @@
       "experts": "in RAM",
       "expert_cache_gb": 0,
       "second_gpu": "none",
-      "split_layer": 0
+      "split_layer": 0,
+      "pin_experts": false
     },
     "class_type": "Drama3Loader",
     "_meta": {
@@ -96,7 +97,8 @@
       "top_k": 0,
       "max_frames": 600,
       "split_long_text": true,
-      "speakers": "one take per line"
+      "speakers": "one take per line",
+      "voice_guidance": 0.0
     },
     "class_type": "Drama3Generate",
     "_meta": {

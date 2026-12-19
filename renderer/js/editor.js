@@ -348,6 +348,12 @@ function populate_screenplay_cards_in_editor_view() {
   // WHY: Keeps inspector telemetry, waveforms, subtext, and pacing synced with active screenplay state.
   render_line_inspector_view(active_inspected_segment_index);
 
+  // WHAT: Keep the toggleable Visuals column (Column 4) synchronized when open.
+  // WHY: Avoids rebuilding hidden DOM while ensuring scene/line visual cues never go stale.
+  if (show_editor_col_4 && typeof render_editor_visuals_panel === "function") {
+    render_editor_visuals_panel(active_inspected_segment_index);
+  }
+
   // WHAT: Update confidence heatmap minimap and triage doubt counts.
   if (typeof render_screenplay_confidence_minimap === "function") {
     render_screenplay_confidence_minimap();
@@ -401,6 +407,14 @@ function handle_card_take_change_event(index_position_of_card, selected_take_num
   }
 }
 
+// WHAT: Extracts the real lowercase file extension (e.g. ".flac", ".wav", ".mp3") from a take path.
+// WHY:  ComfyUI AuK/Drama3 workflows output .flac files in addition to .wav/.mp3; hardcoding
+//       only .wav vs .mp3 caused deletion of .flac takes to look for a non-existent .mp3 file.
+function extract_audio_take_file_extension(raw_audio_file_path) {
+  const extension_match = /(\.[a-z0-9]+)$/i.exec(String(raw_audio_file_path || "").trim());
+  return extension_match ? extension_match[1].toLowerCase() : ".wav";
+}
+
 // WHAT: Deletes the currently active audio take for a screenplay card from the state and the filesystem.
 // WHY: Gives the user a way to clean up bad takes, freeing up storage space and resetting the segment's audio state.
 async function trigger_delete_active_take(index_position_of_card, is_directorial_segment_flag) {
@@ -445,7 +459,7 @@ async function trigger_delete_active_take(index_position_of_card, is_directorial
 
     // WHAT: Dispatched deletion call to the backend.
     // WHY: Secure preload bridge deletes files in the native Node environment.
-    const resolved_file_extension = take_file_path_string.toLowerCase().endsWith(".wav") ? ".wav" : ".mp3";
+    const resolved_file_extension = extract_audio_take_file_extension(take_file_path_string);
     try {
       const filesystem_deletion_result = await window.audiobook_api.delete_take_file(
         active_selected_workspace_directory_path,
@@ -523,7 +537,7 @@ async function trigger_delete_all_takes(index_position_of_card, is_directorial_s
       // WHY: Keeps our filesystem clean by unlinking every physical file recorded for this cell.
       for (let version_counter = 0; version_counter < targeted_segment_item.audioVersions.length; version_counter++) {
         const take_version_item = targeted_segment_item.audioVersions[version_counter];
-        const resolved_file_extension = take_version_item.filePath.toLowerCase().endsWith(".wav") ? ".wav" : ".mp3";
+        const resolved_file_extension = extract_audio_take_file_extension(take_version_item.filePath);
 
         await window.audiobook_api.delete_take_file(
           active_selected_workspace_directory_path,
@@ -758,6 +772,80 @@ function handle_card_director_note_modification_event(index_position_of_card, up
     target_segment.director_notes = normalized_note;
     trigger_project_state_disk_flush();
   }
+}
+
+// WHAT: Flips a screenplay card between its editable front face and the live ComfyUI Prompt Inspector back face.
+// WHY:  Lets the director inspect the exact primary text, secondary emotional instruction, seed, anchor,
+//       and estimated duration that will be passed to ComfyUI when this line is synthesized.
+function flip_screenplay_card(segment_index) {
+  const card_el = document.getElementById(`screenplay_card_node_${segment_index}`);
+  if (!card_el) return;
+
+  const front_face = card_el.querySelector(".screenplay_card_front_face");
+  const back_face = card_el.querySelector(".screenplay_card_back_face");
+  if (!front_face || !back_face) return;
+
+  const is_currently_flipped = card_el.classList.contains("is_flipped");
+  if (is_currently_flipped) {
+    card_el.classList.remove("is_flipped");
+    back_face.classList.add("d-none");
+    front_face.classList.remove("d-none");
+    return;
+  }
+
+  const seg = active_loaded_project_state_object?.scriptSegments?.[segment_index];
+  const resolve_speaker_fn = (window.EditorCardTemplates && window.EditorCardTemplates.resolve_speaker_profile_from_mapping) ||
+    ((map, name) => (map && name ? map[name] : {}) || {});
+  const speaker_profile = resolve_speaker_fn(active_loaded_project_state_object?.voiceMapping, seg?.speaker);
+
+  const compile_preview_fn = (window.EditorCardTemplates && window.EditorCardTemplates.compile_card_comfyui_prompt_preview) ||
+    (typeof compile_card_comfyui_prompt_preview === "function" ? compile_card_comfyui_prompt_preview : null);
+  const esc_fn = (window.EditorCardTemplates && window.EditorCardTemplates.escape_html_attribute_or_text) ||
+    ((s) => String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"));
+
+  const preview = compile_preview_fn
+    ? compile_preview_fn(seg, speaker_profile)
+    : {
+        engine_label: "AuK",
+        primary_text: seg?.text || "",
+        secondary_prompt: seg?.direction || "",
+        seed_value: speaker_profile?.seed || 12345,
+        anchor_label: "N/A",
+        estimated_seconds: 2.0
+      };
+
+  back_face.innerHTML = `
+    <div class="d-flex justify-content-between align-items-center flex-wrap gap-8 pb-8 mb-8" style="border-bottom: 1px solid var(--border-glass-subtle);">
+      <div class="d-flex align-items-center gap-8 flex-wrap">
+        <span class="text-12 font-semibold text-gold">🔍 ComfyUI Prompt Inspector · Line ${segment_index}</span>
+        <span class="badge radius-4 p-2-6 text-10" style="background: rgba(168, 85, 247, 0.2); color: #d8b4fe; border: 1px solid rgba(168, 85, 247, 0.4);">${esc_fn(preview.engine_label)}</span>
+      </div>
+      <button class="focus_anchor_btn border-gold-glow text-gold" onclick="flip_screenplay_card(${segment_index})" title="Flip back to editable card">
+        ↻ Back to Card
+      </button>
+    </div>
+
+    <div class="d-flex flex-wrap gap-10 text-11 text-muted mb-8">
+      <span><strong>Speaker:</strong> ${esc_fn(seg?.speaker || "Unknown")}</span>
+      <span><strong>Seed:</strong> ${esc_fn(preview.seed_value)}</span>
+      <span><strong>Est. Duration:</strong> ${esc_fn(preview.estimated_seconds)}s</span>
+      <span><strong>Anchor:</strong> ${esc_fn(preview.anchor_label)}</span>
+    </div>
+
+    <div class="mb-8">
+      <div class="text-10 text-muted font-semibold mb-2" style="text-transform: uppercase; letter-spacing: 0.6px;">Primary (Spoken Audio Text)</div>
+      <div class="p-8 radius-6 text-12 text-high-contrast font-mono" style="background: rgba(0,0,0,0.28); border: 1px solid var(--border-glass-subtle); white-space: pre-wrap;">${esc_fn(preview.primary_text)}</div>
+    </div>
+
+    <div>
+      <div class="text-10 text-gold font-semibold mb-2" style="text-transform: uppercase; letter-spacing: 0.6px;">Secondary (Emotional / Directorial Prompt Sent to ComfyUI)</div>
+      <div class="p-8 radius-6 text-12 font-mono" style="background: rgba(213, 170, 43, 0.08); border: 1px solid rgba(213, 170, 43, 0.38); color: #fef08a; white-space: pre-wrap;">${esc_fn(preview.secondary_prompt)}</div>
+    </div>
+  `;
+
+  card_el.classList.add("is_flipped");
+  front_face.classList.add("d-none");
+  back_face.classList.remove("d-none");
 }
 
 // WHAT: Handles inline Qwen performance parameters modification events.
@@ -1673,6 +1761,136 @@ async function trigger_queue_synthesis_all_lines() {
   switch_active_navigation_tab("stitch");
 }
 
+// WHAT: Synthesizes audio for only the currently active scene, one scene at a time.
+// WHY:  Lets the director generate, audition, and refine Scene 1 before moving on to Scene 2,
+//       without wiping existing takes or getting blocked by characters from later scenes.
+async function trigger_synthesize_current_scene() {
+  if (!active_loaded_project_state_object || !Array.isArray(active_loaded_project_state_object.scriptSegments) || active_loaded_project_state_object.scriptSegments.length === 0) {
+    alert("This scene has no parsed screenplay lines yet.\n\nClick 'Automate Attribution' first to parse this scene into speaker cards.");
+    return;
+  }
+
+  const scene_segments = active_loaded_project_state_object.scriptSegments;
+  const voice_configuration_mapping = active_loaded_project_state_object.voiceMapping || {};
+
+  // Determine active scene label for clear user notices
+  let active_scene_label = "Current Scene";
+  if (Array.isArray(active_loaded_project_state_object.chapters) && active_loaded_project_state_object.active_chapter_id) {
+    const chap_idx = active_loaded_project_state_object.chapters.findIndex(
+      (c) => c.chapter_id === active_loaded_project_state_object.active_chapter_id
+    );
+    if (chap_idx >= 0) {
+      const chap_title = active_loaded_project_state_object.chapters[chap_idx].title || "";
+      active_scene_label = chap_title && chap_title.toLowerCase() !== `scene ${chap_idx + 1}`
+        ? `Scene ${chap_idx + 1}: ${chap_title}`
+        : `Scene ${chap_idx + 1}`;
+    }
+  }
+
+  // Validate only characters appearing in this scene
+  const resolve_speaker_profile_fn = (window.EditorCardTemplates && window.EditorCardTemplates.resolve_speaker_profile_from_mapping) ||
+    ((mapping_table, speaker_name) => (mapping_table && speaker_name ? mapping_table[speaker_name] : {}) || {});
+  const unlocked_characters_found = new Set();
+  for (let segment_index = 0; segment_index < scene_segments.length; segment_index++) {
+    const current_scene_segment = scene_segments[segment_index];
+    const resolved_character_profile = resolve_speaker_profile_fn(voice_configuration_mapping, current_scene_segment.speaker);
+    const is_override_instruct = current_scene_segment.workflowOverride && (
+      current_scene_segment.workflowOverride.workflowType === "auk_instruct_tts" ||
+      current_scene_segment.workflowOverride.workflowType === "drama3_tts" ||
+      current_scene_segment.workflowOverride.workflowType === "design"
+    );
+    const is_ready = Boolean(
+      resolved_character_profile.savedVoiceFilename ||
+      resolved_character_profile.anchorFilePath ||
+      resolved_character_profile.referenceAudioPath ||
+      resolved_character_profile.isLocked ||
+      resolved_character_profile.workflowType === "auk_instruct_tts" ||
+      resolved_character_profile.workflowType === "drama3_tts" ||
+      resolved_character_profile.synthesisMode === "auk_design" ||
+      resolved_character_profile.synthesisMode === "drama3_tts" ||
+      is_override_instruct
+    );
+    if (!is_ready) {
+      unlocked_characters_found.add(current_scene_segment.speaker);
+    }
+  }
+
+  if (unlocked_characters_found.size > 0) {
+    const missing_names = Array.from(unlocked_characters_found).join(", ");
+    alert(`Cannot synthesize ${active_scene_label} yet.\n\nThe following characters in this scene are not ready/locked:\n${missing_names}\n\nOpen the Characters tab (filtered to this scene) to set up or lock their voices.`);
+    return;
+  }
+
+  // Identify ungenerated lines vs already-generated lines
+  const ungenerated_indices = [];
+  for (let i = 0; i < scene_segments.length; i++) {
+    if (!scene_segments[i].audioPath) {
+      ungenerated_indices.push(i);
+    }
+  }
+
+  let target_indices = ungenerated_indices;
+  if (ungenerated_indices.length === 0) {
+    const re_render_confirmed = confirm(
+      `${active_scene_label} already has audio for all ${scene_segments.length} lines.\n\nDo you want to re-generate new takes for all ${scene_segments.length} lines in this scene?`
+    );
+    if (!re_render_confirmed) return;
+    target_indices = scene_segments.map((_, idx) => idx);
+  }
+
+  const synthesize_scene_button = document.getElementById("btn_synthesize_current_scene");
+  if (synthesize_scene_button) {
+    if (synthesize_scene_button.disabled) {
+      return;
+    }
+    synthesize_scene_button.disabled = true;
+  }
+
+  try {
+    for (let target_cursor = 0; target_cursor < target_indices.length; target_cursor++) {
+      const seg_idx = target_indices[target_cursor];
+      const seg = scene_segments[seg_idx];
+      renderer_card_queue_status_registry[seg_idx] = {
+        status: "processing",
+        message: "Queueing..."
+      };
+      update_individual_card_synthesis_status_lights(seg_idx, "processing", "Queueing...");
+      if (typeof update_global_synthesis_activity_banner === "function") {
+        update_global_synthesis_activity_banner({
+          task_key: `line_${seg.index_position !== undefined ? seg.index_position : seg_idx}`,
+          status: "processing",
+          title: `Synthesizing ${active_scene_label}`,
+          subtitle: `Line #${seg_idx + 1} (${seg.speaker || "Speaker"}) queued...`
+        });
+      }
+    }
+
+    for (let target_cursor = 0; target_cursor < target_indices.length; target_cursor++) {
+      const seg_idx = target_indices[target_cursor];
+      const seg = scene_segments[seg_idx];
+      if (!Array.isArray(seg.audioVersions)) {
+        seg.audioVersions = [];
+      }
+      const next_take_number = seg.audioVersions.length + 1;
+
+      await window.audiobook_api.enqueue_speech_generation_task(
+        active_selected_workspace_directory_path,
+        active_loaded_project_state_object.projectName,
+        seg,
+        voice_configuration_mapping,
+        configuration_comfyui_api_url_address,
+        next_take_number
+      );
+    }
+
+    await trigger_project_state_disk_flush();
+  } finally {
+    if (synthesize_scene_button) {
+      synthesize_scene_button.disabled = false;
+    }
+  }
+}
+
 // =========================================================================
 // LAYOUT TOGGLES
 // =========================================================================
@@ -1680,44 +1898,65 @@ async function trigger_queue_synthesis_all_lines() {
 let show_editor_col_1 = true;
 let show_editor_col_2 = true;
 let show_editor_col_3 = true;
+let show_editor_col_4 = false;
 
 // WHAT: Toggles the visibility of specific columns in the editor storyboard.
-// WHY: Allows the user to focus on specific panes and expands remaining panes to fill the space.
+// WHY: Allows the user to focus on specific panes (Raw, Screenplay, Inspector, Visuals)
+//      and expands remaining panes to fill available horizontal width cleanly.
 function toggle_editor_column(column_index) {
   if (column_index === 1) show_editor_col_1 = !show_editor_col_1;
   if (column_index === 2) show_editor_col_2 = !show_editor_col_2;
   if (column_index === 3) show_editor_col_3 = !show_editor_col_3;
+  if (column_index === 4) show_editor_col_4 = !show_editor_col_4;
 
-  const layout = document.getElementById("editor_main_layout_split");
-  
-  // Calculate grid template
-  const visible_frs = [];
-  if (show_editor_col_1) visible_frs.push("0.85fr");
-  if (show_editor_col_2) visible_frs.push("1.05fr");
-  if (show_editor_col_3) visible_frs.push("1.25fr");
-  
-  layout.style.gridTemplateColumns = visible_frs.length > 0 ? visible_frs.join(" ") : "1fr";
-
-  // Hide/Show elements and update button styles
-  const raw_column_toggle_button = document.getElementById("toggle_col_raw");
-  const raw_column_pane = document.getElementById("editor_pane_raw");
-  if (raw_column_toggle_button && raw_column_pane) {
-    raw_column_pane.style.display = show_editor_col_1 ? "flex" : "none";
-    raw_column_toggle_button.style.opacity = show_editor_col_1 ? "1" : "0.5";
+  const editor_split_layout_element = document.getElementById("editor_main_layout_split");
+  if (editor_split_layout_element) {
+    if (window.EditorVisualsPure && typeof window.EditorVisualsPure.compute_editor_grid_template_columns === "function") {
+      editor_split_layout_element.style.gridTemplateColumns =
+        window.EditorVisualsPure.compute_editor_grid_template_columns({
+          show_raw: show_editor_col_1,
+          show_screenplay: show_editor_col_2,
+          show_inspector: show_editor_col_3,
+          show_visuals: show_editor_col_4
+        });
+    } else {
+      const visible_column_tracks = [];
+      if (show_editor_col_1) visible_column_tracks.push("0.85fr");
+      if (show_editor_col_2) visible_column_tracks.push("1.05fr");
+      if (show_editor_col_3) visible_column_tracks.push("1.15fr");
+      if (show_editor_col_4) visible_column_tracks.push("0.95fr");
+      editor_split_layout_element.style.gridTemplateColumns =
+        visible_column_tracks.length > 0 ? visible_column_tracks.join(" ") : "1fr";
+    }
   }
 
-  const screenplay_column_toggle_button = document.getElementById("toggle_col_screenplay");
-  const screenplay_column_pane = document.getElementById("editor_pane_screenplay");
-  if (screenplay_column_toggle_button && screenplay_column_pane) {
-    screenplay_column_pane.style.display = show_editor_col_2 ? "flex" : "none";
-    screenplay_column_toggle_button.style.opacity = show_editor_col_2 ? "1" : "0.5";
+  // WHAT: Synchronizes DOM visibility and toggle button opacity for each editor column.
+  // WHY:  Column 3 targets #editor_pane_inspector (the live pane ID), falling back to legacy
+  //       #editor_pane_directorial only if present in older fixtures.
+  const editor_column_toggle_bindings = [
+    { toggle_button_id: "toggle_col_raw", pane_element_id: "editor_pane_raw", is_column_visible: show_editor_col_1 },
+    { toggle_button_id: "toggle_col_screenplay", pane_element_id: "editor_pane_screenplay", is_column_visible: show_editor_col_2 },
+    {
+      toggle_button_id: "toggle_col_directorial",
+      pane_element_id: document.getElementById("editor_pane_inspector") ? "editor_pane_inspector" : "editor_pane_directorial",
+      is_column_visible: show_editor_col_3
+    },
+    { toggle_button_id: "toggle_col_visuals", pane_element_id: "editor_pane_visuals", is_column_visible: show_editor_col_4 }
+  ];
+
+  for (const column_binding of editor_column_toggle_bindings) {
+    const toggle_button_element = document.getElementById(column_binding.toggle_button_id);
+    const column_pane_element = document.getElementById(column_binding.pane_element_id);
+    if (column_pane_element) {
+      column_pane_element.style.display = column_binding.is_column_visible ? "flex" : "none";
+    }
+    if (toggle_button_element) {
+      toggle_button_element.style.opacity = column_binding.is_column_visible ? "1" : "0.5";
+    }
   }
 
-  const directorial_column_toggle_button = document.getElementById("toggle_col_directorial");
-  const directorial_column_pane = document.getElementById("editor_pane_directorial");
-  if (directorial_column_toggle_button && directorial_column_pane) {
-    directorial_column_pane.style.display = show_editor_col_3 ? "flex" : "none";
-    directorial_column_toggle_button.style.opacity = show_editor_col_3 ? "1" : "0.5";
+  if (column_index === 4 && show_editor_col_4 && typeof render_editor_visuals_panel === "function") {
+    render_editor_visuals_panel(active_inspected_segment_index);
   }
 }
 
@@ -2218,14 +2457,18 @@ function set_active_inspected_segment_index(new_index) {
   active_inspected_segment_index = new_index;
 }
 
+// WHAT: Delegates HTML escaping to canonical shared helper when present (keeps standalone eval tests working).
 function escape_html_entities(str) {
+  if (typeof window !== "undefined" && typeof window.escape_shared_html_value === "function") {
+    return window.escape_shared_html_value(str);
+  }
   if (!str) return "";
   return String(str)
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#039;");
+    .replace(/'/g, "&#39;");
 }
 
 // WHAT: Synchronously locates, highlights, and vertical-centers the raw book text matching a screenplay line.
@@ -2338,6 +2581,10 @@ function select_and_inspect_segment(index, options = {}) {
 
   render_line_inspector_view(index);
 
+  if (show_editor_col_4 && typeof render_editor_visuals_panel === "function") {
+    render_editor_visuals_panel(index);
+  }
+
   // WHAT: Automatically highlight and scroll to the matching sentence inside the RAW SOURCE BOOK SEGMENT.
   // WHY: Connects the selected screenplay line directly to its location in the raw manuscript text.
   scroll_and_highlight_raw_manuscript_line(index, options);
@@ -2393,11 +2640,11 @@ function render_line_inspector_view(line_index) {
       <div class="d-flex align-items-center justify-content-between p-6-10 radius-6 text-11" style="background: rgba(157, 78, 221, 0.12); border: 1px solid rgba(157, 78, 221, 0.35); color: #e9d5ff;">
         <span>👥 <strong>${segment.speaker}</strong> ➔ <strong>${partner}</strong></span>
         <span style="color: #c084fc;">[${relevant_rel.relation_tone || 'Guarded'} • ${relevant_rel.relation_type || 'Formal'}]</span>
-        ${relevant_rel.status ? `<span class="badge radius-3 p-1-4 text-10" style="background: rgba(0,240,255,0.15); color: #38bdf8;">${relevant_rel.status}</span>` : ''}
+        ${relevant_rel.status ? `<span class="badge radius-3 p-1-4 text-10" style="background: rgba(191, 157, 171, 0.16); color: #BF9DAB;">${relevant_rel.status}</span>` : ''}
       </div>`;
   } else {
     relationship_badge_html = `
-      <div class="p-6-10 radius-6 text-11" style="background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); color: #94a3b8;">
+      <div class="p-6-10 radius-6 text-11" style="background: rgba(47, 39, 35, 0.45); border: 1px solid rgba(157, 136, 62, 0.22); color: #CBB27B;">
         <span>${segment.speaker === 'Narrator' ? '📖 Narrative Exposition: Omniscient storyteller voice' : '👤 Character Dynamic: Solo delivery / Baseline stance'}</span>
       </div>`;
   }
@@ -2463,7 +2710,7 @@ function render_line_inspector_view(line_index) {
       } else {
         validation_badge_html = `
           <div class="d-flex align-items-center justify-content-end mt-4">
-            <button class="cyber_btn btn_secondary p-2-6 text-10" id="btn_whistle_${valid_index}_${take_number}" onclick="handle_validate_take_with_whistle(${valid_index}, ${take_number})" style="color: #38bdf8; border-color: rgba(56, 189, 248, 0.4);" title="Test whether audio matches dialogue text (Strict 90% threshold)">
+            <button class="cyber_btn btn_secondary p-2-6 text-10" id="btn_whistle_${valid_index}_${take_number}" onclick="handle_validate_take_with_whistle(${valid_index}, ${take_number})" style="color: #BF9DAB; border-color: rgba(191, 157, 171, 0.4);" title="Test whether audio matches dialogue text (Strict 90% threshold)">
               🎯 Validate (Whistle)
             </button>
           </div>
@@ -2537,7 +2784,7 @@ function render_line_inspector_view(line_index) {
     <div class="inspector_section_card">
       <div class="inspector_section_header">
         <span class="inspector_section_title">🎭 1. Narrative State & Subtext</span>
-        <span class="badge radius-4 p-2-6 text-10 font-mono" style="background: rgba(0,240,255,0.15); color: #38bdf8;">${segment.speaker || 'Narrator'}</span>
+        <span class="badge radius-4 p-2-6 text-10 font-mono" style="background: rgba(191, 157, 171, 0.16); color: #BF9DAB;">${segment.speaker || 'Narrator'}</span>
       </div>
       ${relationship_badge_html}
       <div>
@@ -2549,7 +2796,7 @@ function render_line_inspector_view(line_index) {
         <div class="d-flex align-items-center gap-6">
           <span class="text-muted">Energy:</span>
           <div style="width: 70px; height: 6px; background: rgba(255,255,255,0.08); border-radius: 3px; overflow: hidden;">
-            <div style="width: ${energy_pct}%; height: 100%; background: linear-gradient(90deg, #38bdf8, #9d4edd);"></div>
+            <div style="width: ${energy_pct}%; height: 100%; background: linear-gradient(90deg, #51864F, #D49F0A);"></div>
           </div>
           <span class="text-muted font-mono text-10">${energy_level.toFixed(1)}</span>
         </div>
@@ -2607,7 +2854,7 @@ function render_line_inspector_view(line_index) {
             <input type="range" class="pacing_slider_input" min="0" max="2000" step="25" value="${post_pause}" oninput="handle_inspector_pause_change(${valid_index}, 'post_pause_ms', this.value)">
           </div>
         </div>
-        <label class="d-flex align-items-center gap-8 text-11 cursor-pointer mt-4" style="color: #cbd5e1;">
+        <label class="d-flex align-items-center gap-8 text-11 cursor-pointer mt-4" style="color: #E4D1CA;">
           <input type="checkbox" ${inject_breath ? 'checked' : ''} onchange="handle_inspector_breath_toggle(${valid_index}, this.checked)">
           <span>Insert natural breath sound before spoken line</span>
         </label>
@@ -2618,7 +2865,7 @@ function render_line_inspector_view(line_index) {
     <div class="inspector_section_card">
       <div class="inspector_section_header">
         <span class="inspector_section_title">🛡 5. Confidence & Shadow QC</span>
-        <span class="badge radius-4 p-2-6 text-10 font-mono" style="background: rgba(255,255,255,0.06); color: #cbd5e1;">${engine_name}</span>
+        <span class="badge radius-4 p-2-6 text-10 font-mono" style="background: rgba(157, 136, 62, 0.14); color: #E4D1CA;">${engine_name}</span>
       </div>
       <div>
         <div class="d-flex justify-content-between align-items-center text-11 mb-4">
@@ -2920,7 +3167,7 @@ function open_whistle_validation_details_modal(card_index, take_number) {
       } else if (token.type === "omission") {
         return `<span style="background: rgba(239, 68, 68, 0.25); border-bottom: 2px solid #ef4444; color: #fca5a5; margin-right: 4px; padding: 1px 4px; border-radius: 3px;" title="Missing word in spoken audio">${escape_html_entities(token.word)}</span>`;
       } else if (token.type === "insertion") {
-        return `<span style="background: rgba(56, 189, 248, 0.25); border-bottom: 2px solid #38bdf8; color: #7dd3fc; margin-right: 4px; padding: 1px 4px; border-radius: 3px;" title="Hallucinated or extra word">${escape_html_entities(token.word)}</span>`;
+        return `<span style="background: rgba(191, 157, 171, 0.22); border-bottom: 2px solid #BF9DAB; color: #E4D1CA; margin-right: 4px; padding: 1px 4px; border-radius: 3px;" title="Hallucinated or extra word">${escape_html_entities(token.word)}</span>`;
       }
       return `<span>${escape_html_entities(token.word)}</span>`;
     }).join("");
@@ -2934,12 +3181,12 @@ function open_whistle_validation_details_modal(card_index, take_number) {
   const tps = validation.telemetry?.decode_tps !== undefined ? Number(validation.telemetry.decode_tps).toFixed(0) : "—";
 
   modal_element.innerHTML = `
-    <div class="radius-lg p-24 text-white shadow-lg" style="background: #0f172a; border: 1px solid rgba(56, 189, 248, 0.35); max-width: 680px; width: 92%; max-height: 88vh; overflow-y: auto;">
+    <div class="radius-lg p-24 text-white shadow-lg" style="background: #1E1816; border: 1px solid rgba(157, 136, 62, 0.4); max-width: 680px; width: 92%; max-height: 88vh; overflow-y: auto;">
       <div class="d-flex justify-content-between align-items-center pb-12 mb-16 border-bottom-glass-subtle">
         <div>
           <h3 class="m-0 text-16 font-bold d-flex align-items-center gap-8">
             <span>🎯 Whistle Audio Validator</span>
-            <span class="badge radius-4 p-2-6 text-11 font-mono" style="background: rgba(56, 189, 248, 0.15); color: #38bdf8;">Line ${card_index} • Take ${take_number}</span>
+            <span class="badge radius-4 p-2-6 text-11 font-mono" style="background: rgba(191, 157, 171, 0.16); color: #BF9DAB;">Line ${card_index} • Take ${take_number}</span>
           </h3>
           <span class="text-11 text-muted">Speaker: <strong class="text-white">${escape_html_entities(segment.speaker || "Narrator")}</strong></span>
         </div>
@@ -2978,7 +3225,7 @@ function open_whistle_validation_details_modal(card_index, take_number) {
           <span>Alignment Word Diff:</span>
           <span class="text-10 text-muted font-normal">
             <span style="color: #ef4444;">■ Missing (${missing_words_count})</span> &nbsp;•&nbsp; 
-            <span style="color: #38bdf8;">■ Extra (${hallucinated_words_count})</span>
+            <span style="color: #BF9DAB;">■ Extra (${hallucinated_words_count})</span>
           </span>
         </div>
         <div class="p-12 radius-6 text-13 line-height-1-6" style="background: #020617; border: 1px solid rgba(255,255,255,0.1); max-height: 180px; overflow-y: auto;">
@@ -3050,6 +3297,10 @@ async function handle_inspector_add_phonetic_override(index) {
 
     await trigger_project_state_disk_flush();
     render_line_inspector_view(index);
+
+  if (show_editor_col_4 && typeof render_editor_visuals_panel === "function") {
+    render_editor_visuals_panel(index);
+  }
   }
 }
 
@@ -3060,6 +3311,10 @@ async function handle_inspector_remove_phonetic_override(index, term) {
     delete segment.phonetic_overrides[term];
     await trigger_project_state_disk_flush();
     render_line_inspector_view(index);
+
+  if (show_editor_col_4 && typeof render_editor_visuals_panel === "function") {
+    render_editor_visuals_panel(index);
+  }
   }
 }
 
@@ -3093,6 +3348,10 @@ async function handle_inspector_lock_toggle(index) {
     await trigger_project_state_disk_flush();
     populate_screenplay_cards_in_editor_view();
     render_line_inspector_view(index);
+
+  if (show_editor_col_4 && typeof render_editor_visuals_panel === "function") {
+    render_editor_visuals_panel(index);
+  }
   }
 }
 
@@ -3120,6 +3379,10 @@ async function handle_inspector_reattribute_line(index) {
         await trigger_project_state_disk_flush();
         populate_screenplay_cards_in_editor_view();
         render_line_inspector_view(index);
+
+  if (show_editor_col_4 && typeof render_editor_visuals_panel === "function") {
+    render_editor_visuals_panel(index);
+  }
       }
     } catch (reattribution_error) {
       console.warn("Re-attribution error:", reattribution_error);
@@ -3264,11 +3527,11 @@ function populate_directorial_cards_in_editor_view() {
         </div>
       </div>
 
-      <textarea class="screenplay_text_input" onchange="handle_directorial_text_modification_event(${segment_index_counter}, this.value)" rows="2">${active_script_segment_item.text}</textarea>
+      <textarea class="screenplay_text_input" onchange="handle_directorial_text_modification_event(${segment_index_counter}, this.value)" rows="${window.EditorCardTemplates && window.EditorCardTemplates.compute_screenplay_textarea_rows ? window.EditorCardTemplates.compute_screenplay_textarea_rows(active_script_segment_item.text) : 4}">${(window.EditorCardTemplates && window.EditorCardTemplates.escape_html_attribute_or_text) ? window.EditorCardTemplates.escape_html_attribute_or_text(active_script_segment_item.text) : String(active_script_segment_item.text || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}</textarea>
 
       <!-- Directorial badges for Triple-Input delivery parameters -->
       <div class="directorial_meta_badges_row">
-        <span class="directorial_badge badge_intent" title="Subtext: ${active_script_segment_item.intent || 'Story context'}">Intent Subtext 🎭</span>
+        <span class="directorial_badge badge_intent" title="Subtext: ${(window.EditorCardTemplates && window.EditorCardTemplates.escape_html_attribute_or_text) ? window.EditorCardTemplates.escape_html_attribute_or_text(active_script_segment_item.intent || "Story context") : String(active_script_segment_item.intent || "Story context").replace(/"/g, "&quot;")}">Intent Subtext 🎭</span>
         <span class="directorial_badge badge_pitch" title="Vocal pitch adjustment calculated from dramatic intensity">Pitch: ${delivery_parameters.pitch}</span>
         <span class="directorial_badge badge_pacing" title="Speaking cadence and tempo delivery">Pacing: ${delivery_parameters.pacing}</span>
         <span class="directorial_badge badge_volume" title="Dynamic vocal projection and decibel gain">Volume: ${delivery_parameters.volume}</span>
@@ -4993,7 +5256,11 @@ function stop_continuous_audio_playback() {
   const continuous_playback_toggle_button_element = document.getElementById("btn_continuous_playback_toggle");
   if (continuous_playback_toggle_button_element) continuous_playback_toggle_button_element.innerHTML = "▶️ Play Continuous";
   const player = document.getElementById("individual_clip_audio_player");
-  if (player) player.pause();
+  if (player) {
+    player.onended = null;
+    player.onerror = null;
+    player.pause();
+  }
   document.querySelectorAll(".active_continuous_playing").forEach(el => el.classList.remove("active_continuous_playing"));
 }
 
@@ -5013,6 +5280,10 @@ function start_continuous_audio_playback(start_index = 0) {
 }
 
 function play_continuous_step() {
+  if (continuous_playback_timeout_id) {
+    clearTimeout(continuous_playback_timeout_id);
+    continuous_playback_timeout_id = null;
+  }
   if (!is_continuous_playback_running || !active_loaded_project_state_object) return;
   const segments = active_loaded_project_state_object.scriptSegments;
   if (continuous_playback_current_index >= segments.length) {
@@ -5024,6 +5295,13 @@ function play_continuous_step() {
   const idx = continuous_playback_current_index;
   const seg = segments[idx];
 
+  // Pause all other audio elements to guarantee zero overlapping audio
+  document.querySelectorAll("audio").forEach((audio_el) => {
+    if (audio_el.id !== "individual_clip_audio_player" && !audio_el.paused) {
+      audio_el.pause();
+    }
+  });
+
   // Highlight active card with pulsing glow and scroll into center
   select_and_inspect_segment(idx);
   const card = document.getElementById(`screenplay_card_node_${idx}`);
@@ -5033,27 +5311,29 @@ function play_continuous_step() {
     card.scrollIntoView({ behavior: "smooth", block: "center" });
   }
 
-  const audio_path = seg.audioPath || (seg.audioVersions && seg.audioVersions.find(v => v.isActive)?.audioPath);
+  const active_take_version = seg.audioVersions && seg.audioVersions.find((version_entry) => version_entry.isActive);
+  const audio_path = seg.audioPath || (active_take_version && (active_take_version.filePath || active_take_version.audioPath));
   const player = document.getElementById("individual_clip_audio_player");
 
   if (audio_path && player) {
-    player.src = audio_path.startsWith("peaksaudio://") || audio_path.startsWith("http") ? audio_path : `peaksaudio://${audio_path}`;
-    player.onended = () => {
-      if (!is_continuous_playback_running) return;
-      const pause_gap = seg.post_pause_ms || 450;
+    let step_advanced = false;
+    const advance_once = (delay_ms = 0) => {
+      if (step_advanced || !is_continuous_playback_running) return;
+      step_advanced = true;
+      if (continuous_playback_timeout_id) {
+        clearTimeout(continuous_playback_timeout_id);
+      }
       continuous_playback_timeout_id = setTimeout(() => {
         continuous_playback_current_index++;
         play_continuous_step();
-      }, pause_gap);
+      }, delay_ms);
     };
-    player.onerror = () => {
-      continuous_playback_current_index++;
-      play_continuous_step();
-    };
-    player.play().catch(() => {
-      continuous_playback_current_index++;
-      play_continuous_step();
-    });
+
+    player.pause();
+    player.onended = () => advance_once(seg.post_pause_ms || 450);
+    player.onerror = () => advance_once(0);
+    player.src = audio_path.startsWith("peaksaudio://") || audio_path.startsWith("http") ? audio_path : `peaksaudio://${audio_path}`;
+    player.play().catch(() => advance_once(0));
   } else {
     // If line has no synthesized take, simulate reading duration (150 wpm) then advance
     const words = (seg.text || "").split(/\s+/).filter(Boolean).length;
@@ -5223,6 +5503,13 @@ if (typeof document !== "undefined") {
     const active_tag = (document.activeElement && document.activeElement.tagName) || "";
     const is_in_text_field = active_tag === "INPUT" || active_tag === "TEXTAREA" || (document.activeElement && document.activeElement.isContentEditable);
 
+    // Ctrl+Alt+V: Toggle Column 4 (Visuals)
+    if ((event.ctrlKey || event.metaKey) && event.altKey && event.key.toLowerCase() === "v") {
+      event.preventDefault();
+      toggle_editor_column(4);
+      return;
+    }
+
     // Ctrl+Z Undo & Ctrl+Y Redo
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
       if (event.shiftKey) {
@@ -5380,6 +5667,22 @@ function update_scene_navigator_buttons_and_badge() {
       status_badge.style.color = "var(--accent-cyber-gold)";
     }
   }
+
+  const screenplay_scene_badge = document.getElementById("screenplay_header_scene_badge");
+  if (screenplay_scene_badge) {
+    if (current_idx >= 0 && chapters[current_idx]) {
+      const active_chap = chapters[current_idx];
+      const scene_num = current_idx + 1;
+      const chap_title = (active_chap.title || "").trim();
+      const display_label = chap_title && chap_title.toLowerCase() !== `scene ${scene_num}`
+        ? `Scene ${scene_num}: ${chap_title}`
+        : `Scene ${scene_num}`;
+      screenplay_scene_badge.textContent = display_label;
+      screenplay_scene_badge.classList.remove("d-none");
+    } else {
+      screenplay_scene_badge.classList.add("d-none");
+    }
+  }
 }
 
 // WHAT: Switches active scene when user selects from dropdown.
@@ -5434,6 +5737,15 @@ async function handle_editor_scene_selection_change(target_id) {
 
   // 6. Update prev/next buttons and status badge
   update_scene_navigator_buttons_and_badge();
+
+  // 6b. Sync Characters tab scene selector and re-order character cards for this scene
+  const vm_scene_selector = document.getElementById("voice_matrix_scene_selector");
+  if (vm_scene_selector && vm_scene_selector.value !== "all") {
+    vm_scene_selector.value = target_chapter_id;
+  }
+  if (typeof populate_voice_matrix_configuration_cards === "function") {
+    populate_voice_matrix_configuration_cards();
+  }
 
   // 7. Flush state to disk
   await trigger_project_state_disk_flush();

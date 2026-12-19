@@ -142,6 +142,25 @@ function split_paragraphs_into_scene_boundaries(paragraphs_list) {
   return detected_scene_boundaries_list;
 }
 
+// WHAT: Pure factory compiling reusable presence, speech-tag, and vocative regexes for a cast profile.
+// WHY:  Lets scene-level callers compile matchers once and share them across every span check
+//       instead of rebuilding RegExp objects inside nested loops.
+function compile_character_attribution_matchers(single_character_profile) {
+  const character_name_pattern_source = compile_character_name_regex_source(single_character_profile);
+  return Object.freeze({
+    character_id: single_character_profile.id,
+    presence_regex: new RegExp(`(?<![A-Za-z0-9_])(?:${character_name_pattern_source})(?![A-Za-z0-9_])`, "i"),
+    tag_detection_regex: new RegExp(
+      `(?:${character_name_pattern_source})\\W+(?:\\w+ly\\s+)?(?:${COMPILED_SPEECH_VERBS_REGEX_SOURCE})\\b|\\b(?:${COMPILED_SPEECH_VERBS_REGEX_SOURCE})\\W+(?:${character_name_pattern_source})\\b`,
+      "i"
+    ),
+    vocative_address_regex: new RegExp(
+      `^\\s*(?:${character_name_pattern_source})\\s*[,!:]|,\\s*(?:${character_name_pattern_source})\\s*[.!?]*\\s*$`,
+      "i"
+    )
+  });
+}
+
 // WHAT: Identifying which cast members are physically present in a scene.
 // WHY: Limits candidate choices for local classifiers, vastly increasing accuracy and preventing hallucination.
 function detect_active_scene_cast_members(paragraphs_list, scene_boundary_object, global_characters_list) {
@@ -153,8 +172,7 @@ function detect_active_scene_cast_members(paragraphs_list, scene_boundary_object
     if (single_character_profile.alwaysPresent) {
       return true;
     }
-    const character_regex_source = compile_character_name_regex_source(single_character_profile);
-    return new RegExp(`\\b(?:${character_regex_source})\\b`, "i").test(full_scene_text_content);
+    return compile_character_attribution_matchers(single_character_profile).presence_regex.test(full_scene_text_content);
   });
 
   // WHAT: Fallback to all characters if fewer than two are explicitly named.
@@ -252,13 +270,7 @@ function evaluate_adjacent_dialogue_tag_rule(paragraph_text_string, dialogue_spa
   const matching_character_hits_set = new Set();
   for (let character_counter = 0; character_counter < scene_cast_members_list.length; character_counter++) {
     const single_character_profile = scene_cast_members_list[character_counter];
-    const character_name_pattern_source = compile_character_name_regex_source(single_character_profile);
-
-    // Matches "[Name] [said/asked]" or "[said/asked] [Name]"
-    const tag_detection_regex = new RegExp(
-      `(?:${character_name_pattern_source})\\W+(?:\\w+ly\\s+)?(?:${COMPILED_SPEECH_VERBS_REGEX_SOURCE})\\b|\\b(?:${COMPILED_SPEECH_VERBS_REGEX_SOURCE})\\W+(?:${character_name_pattern_source})\\b`,
-      "i"
-    );
+    const { tag_detection_regex } = compile_character_attribution_matchers(single_character_profile);
 
     if (tag_detection_regex.test(prose_after_quote) || tag_detection_regex.test(prose_before_quote)) {
       matching_character_hits_set.add(single_character_profile.id);
@@ -275,13 +287,7 @@ function identify_vocative_listener_character_ids(dialogue_line_text_string, sce
   const detected_vocative_character_ids_set = new Set();
   for (let character_counter = 0; character_counter < scene_cast_members_list.length; character_counter++) {
     const single_character_profile = scene_cast_members_list[character_counter];
-    const character_name_pattern_source = compile_character_name_regex_source(single_character_profile);
-
-    // Vocative at opening ("Josh, ...") or at close ("..., Josh.")
-    const vocative_address_regex = new RegExp(
-      `^\\s*(?:${character_name_pattern_source})\\s*[,!:]|,\\s*(?:${character_name_pattern_source})\\s*[.!?]*\\s*$`,
-      "i"
-    );
+    const { vocative_address_regex } = compile_character_attribution_matchers(single_character_profile);
 
     if (vocative_address_regex.test(dialogue_line_text_string)) {
       detected_vocative_character_ids_set.add(single_character_profile.id);

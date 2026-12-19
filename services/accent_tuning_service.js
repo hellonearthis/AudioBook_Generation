@@ -196,21 +196,73 @@ const ACCENT_PRESET_DEFINITIONS = Object.freeze({
  * @param {string} accent_key - Identifier of the active accent.
  * @returns {string} Sanitized voice profile string free of conflicting tokens.
  */
+const ACCENT_DETECTION_KEYWORD_PATTERNS = Object.freeze([
+  ["french", /\bfrench\b/i],
+  ["scottish", /\b(?:scottish|scots)\b/i],
+  ["welsh", /\bwelsh\b/i],
+  ["irish", /\birish\b/i],
+  ["german", /\bgerman\b/i],
+  ["australian", /\b(?:australian|aussie)\b/i],
+  ["new_zealand", /\b(?:new zealand|kiwi)\b/i],
+  ["spanish", /\b(?:spanish|hispanic|latin)\b/i],
+  ["italian", /\bitalian\b/i],
+  ["russian", /\b(?:russian|slavic)\b/i],
+  ["japanese", /\bjapanese\b/i],
+  ["american_southern", /\b(?:southern drawl|southern american|deep south)\b/i],
+  ["american_ny", /\b(?:new york|brooklyn)\b/i],
+  ["british_rp", /\b(?:british|received pronunciation|rp)\b/i]
+]);
+
+const COMPILED_ACCENT_CONFLICT_REGEXES = Object.freeze(
+  Object.fromEntries(
+    Object.entries(ACCENT_PRESET_DEFINITIONS).map(([accent_key, preset_entry]) => {
+      const compiled_pairs = preset_entry.conflict_replacements
+        ? Object.entries(preset_entry.conflict_replacements).map(([term, replacement]) => {
+            const escaped_term = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            return [new RegExp(`\\b${escaped_term}\\b`, "gi"), replacement];
+          })
+        : [];
+      return [accent_key, Object.freeze(compiled_pairs)];
+    })
+  )
+);
+
+const COMPILED_ACCENT_STRIP_PATTERNS = Object.freeze(
+  Object.entries(ACCENT_PRESET_DEFINITIONS)
+    .filter(([accent_key]) => accent_key !== "none")
+    .flatMap(([, preset_entry]) => {
+      const patterns = [];
+      if (preset_entry.prompt_leads) {
+        for (const lead_string of Object.values(preset_entry.prompt_leads)) {
+          if (!lead_string) continue;
+          const escaped_lead = lead_string.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          patterns.push(
+            new RegExp("(?:(?:A|An)\\s+(?:male|female|adult|young|elderly|old|middle-aged|asexual|neutral)\\s+speaker\\s+)?(?:speaking\\s+(?:with|English\\s+with)\\s+)?" + escaped_lead + "[.;]?", "gi"),
+            new RegExp(escaped_lead + "[.;]?", "gi")
+          );
+        }
+      }
+      if (preset_entry.phonetic_traits) {
+        const escaped_traits = preset_entry.phonetic_traits.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        patterns.push(new RegExp(escaped_traits + "[.;]?", "gi"));
+      }
+      return patterns;
+    })
+);
+
 function filter_conflicting_acoustic_tokens(profile_text, accent_key) {
   if (!profile_text || typeof profile_text !== "string") {
     return "";
   }
 
   const normalized_accent_key = (accent_key || "").toLowerCase().trim();
-  const preset_definition = ACCENT_PRESET_DEFINITIONS[normalized_accent_key];
-  if (!preset_definition || !preset_definition.conflict_replacements) {
+  if (!Object.hasOwn(COMPILED_ACCENT_CONFLICT_REGEXES, normalized_accent_key)) {
     return profile_text;
   }
 
   let sanitized_profile_accumulator = profile_text;
-  for (const [conflicting_term, replacement_term] of Object.entries(preset_definition.conflict_replacements)) {
-    const regular_expression = new RegExp(`\\b${conflicting_term}\\b`, "gi");
-    sanitized_profile_accumulator = sanitized_profile_accumulator.replace(regular_expression, replacement_term);
+  for (const [conflict_regex, replacement_term] of COMPILED_ACCENT_CONFLICT_REGEXES[normalized_accent_key]) {
+    sanitized_profile_accumulator = sanitized_profile_accumulator.replace(conflict_regex, replacement_term);
   }
 
   return sanitized_profile_accumulator;
@@ -228,33 +280,21 @@ function detect_accent_from_text(profile_text) {
     return { accent_key: "none", accent_strength: "moderate" };
   }
 
-  const lowercase_text = profile_text.toLowerCase();
-
-  // WHAT: Detect strength qualifiers from prose.
+  // WHAT: Detect strength qualifiers from prose using word boundaries.
   let detected_strength = "pronounced";
-  if (lowercase_text.includes("subtle") || lowercase_text.includes("slight") || lowercase_text.includes("hint of")) {
+  if (/\b(?:subtle|slight|hint of)\b/i.test(profile_text)) {
     detected_strength = "subtle";
-  } else if (lowercase_text.includes("heavy") || lowercase_text.includes("thick") || lowercase_text.includes("native")) {
+  } else if (/\b(?:heavy|thick|native)\b/i.test(profile_text)) {
     detected_strength = "heavy";
-  } else if (lowercase_text.includes("moderate") || lowercase_text.includes("light")) {
+  } else if (/\b(?:moderate|light)\b/i.test(profile_text)) {
     detected_strength = "moderate";
   }
 
-  // WHAT: Search text for recognizable accent keywords.
-  if (lowercase_text.includes("french")) return { accent_key: "french", accent_strength: detected_strength };
-  if (lowercase_text.includes("scottish") || lowercase_text.includes("scots")) return { accent_key: "scottish", accent_strength: detected_strength };
-  if (lowercase_text.includes("welsh")) return { accent_key: "welsh", accent_strength: detected_strength };
-  if (lowercase_text.includes("irish")) return { accent_key: "irish", accent_strength: detected_strength };
-  if (lowercase_text.includes("german")) return { accent_key: "german", accent_strength: detected_strength };
-  if (lowercase_text.includes("australian") || lowercase_text.includes("aussie")) return { accent_key: "australian", accent_strength: detected_strength };
-  if (lowercase_text.includes("new zealand") || lowercase_text.includes("kiwi")) return { accent_key: "new_zealand", accent_strength: detected_strength };
-  if (lowercase_text.includes("spanish") || lowercase_text.includes("hispanic") || lowercase_text.includes("latin")) return { accent_key: "spanish", accent_strength: detected_strength };
-  if (lowercase_text.includes("italian")) return { accent_key: "italian", accent_strength: detected_strength };
-  if (lowercase_text.includes("russian") || lowercase_text.includes("slavic")) return { accent_key: "russian", accent_strength: detected_strength };
-  if (lowercase_text.includes("japanese")) return { accent_key: "japanese", accent_strength: detected_strength };
-  if (lowercase_text.includes("southern drawl") || lowercase_text.includes("southern american") || lowercase_text.includes("deep south")) return { accent_key: "american_southern", accent_strength: detected_strength };
-  if (lowercase_text.includes("new york") || lowercase_text.includes("brooklyn")) return { accent_key: "american_ny", accent_strength: detected_strength };
-  if (lowercase_text.includes("british") || lowercase_text.includes("received pronunciation") || lowercase_text.includes(" rp ")) return { accent_key: "british_rp", accent_strength: detected_strength };
+  for (const [accent_key, keyword_regex] of ACCENT_DETECTION_KEYWORD_PATTERNS) {
+    if (keyword_regex.test(profile_text)) {
+      return { accent_key, accent_strength: detected_strength };
+    }
+  }
 
   return { accent_key: "none", accent_strength: "moderate" };
 }
@@ -273,40 +313,50 @@ function detect_accent_from_text(profile_text) {
  * }>} options - Configuration options.
  * @returns {string} Calibrated acoustic lead phrase.
  */
-function build_accent_prompt_lead({ accent_key, accent_strength = "pronounced", gender = "neutral", age = "adult" }) {
-  const normalized_accent_key = (accent_key || "none").toLowerCase().trim();
-  const normalized_strength = (accent_strength || "pronounced").toLowerCase().trim();
-  const preset_definition = ACCENT_PRESET_DEFINITIONS[normalized_accent_key] || ACCENT_PRESET_DEFINITIONS.none;
+function build_accent_prompt_lead(options) {
+  const { accent_key, accent_strength = "pronounced", gender = "neutral", age = "adult" } = options || {};
+  const normalized_accent_key = String(accent_key || "none").toLowerCase().trim();
+  const normalized_strength = String(accent_strength || "pronounced").toLowerCase().trim();
 
-  if (normalized_accent_key === "none") {
+  if (normalized_accent_key === "none" || !Object.hasOwn(ACCENT_PRESET_DEFINITIONS, normalized_accent_key)) {
     return "";
   }
 
-  const prompt_lead_template = preset_definition.prompt_leads[normalized_strength] || preset_definition.prompt_leads.pronounced;
+  const preset_definition = ACCENT_PRESET_DEFINITIONS[normalized_accent_key];
+  const prompt_lead_template = Object.hasOwn(preset_definition.prompt_leads, normalized_strength)
+    ? preset_definition.prompt_leads[normalized_strength]
+    : preset_definition.prompt_leads.pronounced;
 
-  const clean_gender = (gender && gender.toLowerCase() !== "unknown" && gender.toLowerCase() !== "neutral")
-    ? gender.toLowerCase()
+  const normalized_gender = typeof gender === "string" ? gender.trim().toLowerCase() : "";
+  const normalized_age = typeof age === "string" ? age.trim().toLowerCase() : "";
+  const clean_gender = (normalized_gender && normalized_gender !== "unknown" && normalized_gender !== "neutral")
+    ? normalized_gender
     : "";
-  const clean_age = (age && age.toLowerCase() !== "adult")
-    ? age.toLowerCase()
+  const clean_age = (normalized_age && normalized_age !== "adult")
+    ? normalized_age
     : "";
+
+  const choose_indefinite_article = (word) => (/^[aeiou]/i.test(word) ? "An" : "A");
 
   let demographic_prefix = "";
   if (clean_age && clean_gender) {
-    demographic_prefix = `A ${clean_age} ${clean_gender}`;
+    demographic_prefix = `${choose_indefinite_article(clean_age)} ${clean_age} ${clean_gender}`;
   } else if (clean_gender) {
-    demographic_prefix = `A ${clean_gender} speaker`;
+    demographic_prefix = `${choose_indefinite_article(clean_gender)} ${clean_gender} speaker`;
   } else if (clean_age) {
-    demographic_prefix = `An ${clean_age} speaker`;
+    demographic_prefix = `${choose_indefinite_article(clean_age)} ${clean_age} speaker`;
   } else {
     demographic_prefix = "A speaker";
   }
 
   // WHAT: Assemble natural flow depending on whether prompt_lead_template starts with a noun or participle.
-  if (prompt_lead_template.startsWith("a ") || prompt_lead_template.startsWith("an ") || prompt_lead_template.startsWith("speaking")) {
-    if (prompt_lead_template.startsWith("speaking")) {
-      return `${demographic_prefix} ${prompt_lead_template}`;
-    }
+  if (typeof prompt_lead_template !== "string" || !prompt_lead_template) {
+    return "";
+  }
+  if (prompt_lead_template.startsWith("speaking")) {
+    return `${demographic_prefix} ${prompt_lead_template}`;
+  }
+  if (prompt_lead_template.startsWith("a ") || prompt_lead_template.startsWith("an ")) {
     return prompt_lead_template;
   }
 
@@ -333,28 +383,14 @@ function strip_accent_leads_and_characteristics(profile_text) {
   // WHAT: Strip any design prompt wrapper prefix like 'Voice Profile:'
   sanitized_profile = sanitized_profile.replace(/^Voice Profile:\s*/i, "");
 
-  // WHAT: Strip demographic prefixes joined with accent leads (e.g., 'A male speaker speaking English with...')
-  sanitized_profile = sanitized_profile.replace(/(?:(?:A|An)\s+)?(?:young|adult|middle-aged|elderly|old|asexual|neutral|\d+[-\s]year[-\s]old)?\s*(?:[A-Za-z\s-]+)?speaker\s+(?:speaking\s+(?:with|English\s+with)|with)\s+[^.;\n]+[.;]?/gi, "");
+  // WHAT: Strip demographic & native/authentic accent speaker prefixes joined with accent leads (bounded to prevent backtracking).
+  sanitized_profile = sanitized_profile.replace(/(?:(?:A|An)\s+)?(?:native|authentic)\s+(?:[A-Za-z-]+\s+){1,3}speaker\s+(?:speaking\s+(?:with|English\s+with)|with)\s+[^.;\n]+[.;]?/gi, "");
+  sanitized_profile = sanitized_profile.replace(/(?:(?:A|An)\s+)?(?:young|adult|middle-aged|elderly|old|asexual|neutral|\d+[-\s]year[-\s]old)?[ \t]*(?:male|female|neutral)?[ \t]*speaker\s+(?:speaking\s+(?:with|English\s+with)|with)\s+[^.;\n]+[.;]?/gi, "");
   sanitized_profile = sanitized_profile.replace(/(?:A|An)\s+(?:young|adult|middle-aged|elderly|old|asexual|neutral|\d+[-\s]year[-\s]old)\s+(?:male|female|neutral)\s+(?:speaking\s+(?:with|English\s+with)|with)\s+[^.;\n]+[.;]?/gi, "");
-  sanitized_profile = sanitized_profile.replace(/\bA\s+speaker\s+(?:speaking\s+(?:with|English\s+with)|with)\s+[^.;\n]+[.;]?/gi, "");
 
-  // WHAT: Strip all registered preset prompt leads and articulatory phonetic traits across all accents.
-  for (const preset_entry of Object.values(ACCENT_PRESET_DEFINITIONS)) {
-    if (preset_entry.prompt_leads) {
-      for (const lead_string of Object.values(preset_entry.prompt_leads)) {
-        if (!lead_string) continue;
-        const escaped_lead = lead_string.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        sanitized_profile = sanitized_profile.replace(
-          new RegExp("(?:(?:A|An)\\s+(?:male|female|adult|young|elderly|old|middle-aged|asexual|neutral)\\s+speaker\\s+)?(?:speaking\\s+(?:with|English\\s+with)\\s+)?" + escaped_lead + "[.;]?", "gi"),
-          ""
-        );
-        sanitized_profile = sanitized_profile.replace(new RegExp(escaped_lead + "[.;]?", "gi"), "");
-      }
-    }
-    if (preset_entry.phonetic_traits) {
-      const escaped_traits = preset_entry.phonetic_traits.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      sanitized_profile = sanitized_profile.replace(new RegExp(escaped_traits + "[.;]?", "gi"), "");
-    }
+  // WHAT: Strip all precompiled preset prompt leads and articulatory phonetic traits (excluding neutral "none").
+  for (const strip_regex of COMPILED_ACCENT_STRIP_PATTERNS) {
+    sanitized_profile = sanitized_profile.replace(strip_regex, "");
   }
 
   // WHAT: Strip native / authentic speaker leads

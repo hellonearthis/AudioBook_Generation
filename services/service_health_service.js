@@ -34,9 +34,11 @@ function probe_service_health(endpoint_url_string, timeout_milliseconds = 1500) 
       const http_probe_client_request = http_client_library.get({
         hostname: parsed_endpoint_url_object.hostname,
         port: parsed_endpoint_url_object.port,
-        path: parsed_endpoint_url_object.pathname || "/",
-        timeout: timeout_milliseconds
+        path: `${parsed_endpoint_url_object.pathname || "/"}${parsed_endpoint_url_object.search || ""}`
       }, (http_probe_incoming_response) => {
+        // WHAT: Drain the response body so Node releases the socket back to the pool immediately.
+        // WHY:  Leaving health-check response streams unread leaks open sockets under repeated polling.
+        http_probe_incoming_response.resume();
         resolve_health_probe(http_probe_incoming_response.statusCode === 200);
       }).on("error", () => resolve_health_probe(false));
 

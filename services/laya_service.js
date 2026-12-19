@@ -320,7 +320,9 @@ function register_laya_handlers(ipcMain, getDetectUnmarkedSpans, getDetectUnmark
   ipcMain.handle("ai:run-qc-calibration", async () => {
     const fit_script_path = path_library.join(__dirname, "..", "scripts", "fit_calibration.js");
     return new Promise((resolve_calibration_execution) => {
-      child_process_library.exec(`node "${fit_script_path}"`, (execution_error, standard_output_text, standard_error_text) => {
+      // WHAT: Use execFile with explicit argument array instead of shell-interpolated exec.
+      // WHY:  Prevents shell metacharacters in workspace paths (&, $, quotes) from breaking execution.
+      child_process_library.execFile("node", [fit_script_path], (execution_error, standard_output_text, standard_error_text) => {
         const calibrated_config_file_path = path_library.join(__dirname, "..", "benchmarks", "calibrated_qc_config.json");
         let fitted_profile_settings = null;
         if (filesystem_library.existsSync(calibrated_config_file_path)) {

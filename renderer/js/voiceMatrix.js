@@ -250,111 +250,119 @@ function format_safe_audio_playback_url(raw_audio_file_path) {
 // =========================================================================
 // CHARACTER TIMELINE COLOR ASSIGNMENT UTILITIES
 // =========================================================================
-
-// WHAT: High-contrast curated palette optimized for audio drama track lanes.
-// WHY: Visually distinct hues with calibrated luminance (50-65%) and saturation (70-90%)
-//      guarantee instant speaker recognition and high readability on dark DAW timelines.
-const DISTINCT_TIMELINE_PALETTE = Object.freeze([
-  "#38bdf8", // Sky Blue
-  "#f43f5e", // Rose Red
-  "#a855f7", // Violet / Purple
-  "#10b981", // Emerald Green
-  "#f59e0b", // Amber / Warm Orange
-  "#06b6d4", // Cyan
-  "#ec4899", // Pink
-  "#84cc16", // Lime Green
-  "#eab308", // Golden Yellow
-  "#6366f1", // Indigo
-  "#14b8a6", // Teal
-  "#f97316", // Coral Orange
-  "#d946ef", // Fuchsia
-  "#0ea5e9", // Vivid Cerulean
-  "#22c55e", // Bright Green
-  "#fb7185", // Salmon Coral
-  "#8b5cf6", // Lavender
-  "#2dd4bf", // Aquamarine
-  "#fbbf24", // Sunburst Gold
-  "#c084fc", // Orchid
-  "#e11d48", // Crimson
-  "#4f46e5", // Electric Indigo
-  "#059669", // Mint Pine
-  "#d97706", // Burnt Sienna
-  "#0284c7", // Cobalt
-  "#be123c", // Ruby
-  "#7c3aed", // Deep Violet
-  "#047857"  // Jade
-]);
-
-// WHAT: Converts HSL color values to a standardized 6-digit hexadecimal color string.
-// WHY: Provides deterministic color generation for dynamic timeline lanes when the cast exceeds curated palette.
-function hsl_to_hex_color(hue_degrees, saturation_percent, lightness_percent) {
-  const normalized_saturation = saturation_percent / 100;
-  const normalized_lightness = lightness_percent / 100;
-  const chroma_value = (1 - Math.abs(2 * normalized_lightness - 1)) * normalized_saturation;
-  const intermediate_x_value = chroma_value * (1 - Math.abs(((hue_degrees / 60) % 2) - 1));
-  const lightness_match_offset = normalized_lightness - chroma_value / 2;
-  let red_channel = 0, green_channel = 0, blue_channel = 0;
-
-  if (hue_degrees >= 0 && hue_degrees < 60) {
-    red_channel = chroma_value; green_channel = intermediate_x_value; blue_channel = 0;
-  } else if (hue_degrees >= 60 && hue_degrees < 120) {
-    red_channel = intermediate_x_value; green_channel = chroma_value; blue_channel = 0;
-  } else if (hue_degrees >= 120 && hue_degrees < 180) {
-    red_channel = 0; green_channel = chroma_value; blue_channel = intermediate_x_value;
-  } else if (hue_degrees >= 180 && hue_degrees < 240) {
-    red_channel = 0; green_channel = intermediate_x_value; blue_channel = chroma_value;
-  } else if (hue_degrees >= 240 && hue_degrees < 300) {
-    red_channel = intermediate_x_value; green_channel = 0; blue_channel = chroma_value;
-  } else {
-    red_channel = chroma_value; green_channel = 0; blue_channel = intermediate_x_value;
-  }
-
-  const format_channel_to_two_digit_hex = (channel_intensity) =>
-    Math.round((channel_intensity + lightness_match_offset) * 255).toString(16).padStart(2, "0");
-  return `#${format_channel_to_two_digit_hex(red_channel)}${format_channel_to_two_digit_hex(green_channel)}${format_channel_to_two_digit_hex(blue_channel)}`;
-}
-
-// WHAT: Determines a guaranteed unique timeline color for a newly discovered or unassigned character.
-// WHY: Prevents color collisions on the multi-track timeline so every character has an unambiguous clip block color.
-function assign_unique_character_timeline_color(voice_mapping_matrix, character_name_key) {
-  const existing_characters = voice_mapping_matrix ? Object.keys(voice_mapping_matrix) : [];
-  const used_colors = new Set();
-
-  for (let idx = 0; idx < existing_characters.length; idx++) {
-    const char_key = existing_characters[idx];
-    if (char_key !== character_name_key) {
-      const char_profile = voice_mapping_matrix[char_key];
-      if (char_profile && char_profile.colorCode && typeof char_profile.colorCode === "string") {
-        used_colors.add(char_profile.colorCode.toLowerCase());
-      }
-    }
-  }
-
-  // Pass 1: Select the first unused color from the curated high-contrast palette
-  for (let pal_idx = 0; pal_idx < DISTINCT_TIMELINE_PALETTE.length; pal_idx++) {
-    const candidate_color = DISTINCT_TIMELINE_PALETTE[pal_idx].toLowerCase();
-    if (!used_colors.has(candidate_color)) {
-      return DISTINCT_TIMELINE_PALETTE[pal_idx];
-    }
-  }
-
-  // Pass 2: Golden Ratio Hue distribution fallback for large casts (28+ characters)
-  const golden_ratio_conjugate = 0.618033988749895;
-  const seed_index = existing_characters.length;
-  for (let attempt = 0; attempt < 36; attempt++) {
-    const hue = Math.round(((seed_index + attempt * golden_ratio_conjugate) % 1) * 360);
-    const hex_color = hsl_to_hex_color(hue, 75, 58).toLowerCase();
-    if (!used_colors.has(hex_color)) {
-      return hex_color;
-    }
-  }
-
-  return "#38bdf8";
-}
+// WHAT: Curated palette and pure color helpers (DISTINCT_TIMELINE_PALETTE,
+//       hsl_to_hex_color, assign_unique_character_timeline_color) are defined
+//       in renderer/js/modules/voice_matrix_pure_helpers.js and loaded prior
+//       to this file in renderer/index.html.
+// WHY:  Single source of truth avoids global SyntaxError duplicate declaration
+//       collisions in browser script scope.
 
 // =========================================================================
 // CAST PROFILE CARD BUILDER
 // =========================================================================
+
+// WHAT: Synchronizes the Characters tab scene filter dropdown with the project's chapters/scenes.
+// WHY:  Allows directors to break characters down by scene, listing new characters first
+//       and visually distinguishing previously defined characters.
+// WHAT: Delegates HTML escaping to the canonical shared helper loaded by editor_card_templates.js.
+// WHY:  Keeps escaping logic centralized while protecting Queue Manager and scene dropdowns.
+function escape_voice_matrix_html_text(raw_text_value) {
+  if (typeof window !== "undefined" && typeof window.escape_shared_html_value === "function") {
+    return window.escape_shared_html_value(raw_text_value);
+  }
+  return String(raw_text_value ?? "");
+}
+
+function sync_voice_matrix_scene_selector() {
+  const filter_bar_element = document.getElementById("voice_matrix_scene_filter_bar");
+  const legend_bar_element = document.getElementById("voice_matrix_scene_legend_bar");
+  const selector_element = document.getElementById("voice_matrix_scene_selector");
+  if (!filter_bar_element || !selector_element) return;
+
+  const chapters_list = (active_loaded_project_state_object && Array.isArray(active_loaded_project_state_object.chapters))
+    ? active_loaded_project_state_object.chapters
+    : [];
+
+  if (chapters_list.length === 0) {
+    filter_bar_element.classList.add("d-none");
+    filter_bar_element.style.display = "none";
+    if (legend_bar_element) {
+      legend_bar_element.classList.add("d-none");
+      legend_bar_element.style.display = "none";
+    }
+    return;
+  }
+
+  filter_bar_element.classList.remove("d-none");
+  filter_bar_element.style.display = "flex";
+
+  const previous_selected_value = selector_element.value;
+  let options_html = `<option value="all">All Scenes (Full Cast)</option>`;
+  for (let chapter_idx = 0; chapter_idx < chapters_list.length; chapter_idx++) {
+    const chap = chapters_list[chapter_idx];
+    const chap_label = escape_voice_matrix_html_text(chap.title || `Scene ${chapter_idx + 1}`);
+    const safe_chapter_id = escape_voice_matrix_html_text(chap.chapter_id);
+    options_html += `<option value="${safe_chapter_id}">Scene ${chapter_idx + 1}: ${chap_label}</option>`;
+  }
+  selector_element.innerHTML = options_html;
+
+  const active_chapter_id = active_loaded_project_state_object.active_chapter_id || chapters_list[0].chapter_id;
+  if (previous_selected_value && (previous_selected_value === "all" || chapters_list.some((c) => c.chapter_id === previous_selected_value))) {
+    selector_element.value = previous_selected_value;
+  } else {
+    selector_element.value = active_chapter_id;
+  }
+
+  if (legend_bar_element) {
+    if (selector_element.value !== "all") {
+      legend_bar_element.classList.remove("d-none");
+      legend_bar_element.style.display = "flex";
+    } else {
+      legend_bar_element.classList.add("d-none");
+      legend_bar_element.style.display = "none";
+    }
+  }
+
+  const prev_scene_btn = document.getElementById("btn_voice_matrix_prev_scene");
+  const next_scene_btn = document.getElementById("btn_voice_matrix_next_scene");
+  const current_scene_idx = chapters_list.findIndex((c) => c.chapter_id === selector_element.value);
+  if (prev_scene_btn) {
+    prev_scene_btn.disabled = selector_element.value === "all" || current_scene_idx <= 0;
+  }
+  if (next_scene_btn) {
+    next_scene_btn.disabled = selector_element.value !== "all" && current_scene_idx >= chapters_list.length - 1;
+  }
+}
+
+// WHAT: Handles scene filter selection changes in the Characters tab.
+function handle_voice_matrix_scene_filter_change() {
+  populate_voice_matrix_configuration_cards();
+}
+
+// WHAT: Steps forward or backward through scenes in the Characters tab using the arrow buttons.
+function jump_voice_matrix_relative_scene(direction_offset) {
+  if (!active_loaded_project_state_object || !Array.isArray(active_loaded_project_state_object.chapters)) return;
+  const chapters_list = active_loaded_project_state_object.chapters;
+  if (chapters_list.length === 0) return;
+
+  const selector_element = document.getElementById("voice_matrix_scene_selector");
+  if (!selector_element) return;
+
+  const current_val = selector_element.value;
+  let target_index = 0;
+
+  if (current_val === "all") {
+    target_index = direction_offset > 0 ? 0 : chapters_list.length - 1;
+  } else {
+    const current_idx = chapters_list.findIndex((c) => c.chapter_id === current_val);
+    target_index = current_idx + direction_offset;
+  }
+
+  if (target_index >= 0 && target_index < chapters_list.length) {
+    selector_element.value = chapters_list[target_index].chapter_id;
+    populate_voice_matrix_configuration_cards();
+  }
+}
 
 // WHAT: Compiles and renders list cards for each discovered speaking entity in the book project.
 // WHY: Allows the user to cast voice profiles, specify gender/age tags, and select seed parameters.
@@ -368,6 +376,8 @@ function populate_voice_matrix_configuration_cards() {
   if (!active_loaded_project_state_object || !active_loaded_project_state_object.voiceMapping) {
     return;
   }
+
+  sync_voice_matrix_scene_selector();
 
   const list_of_cast_names = Object.keys(active_loaded_project_state_object.voiceMapping);
 
@@ -386,14 +396,62 @@ function populate_voice_matrix_configuration_cards() {
     return;
   }
 
+  const scene_selector_element = document.getElementById("voice_matrix_scene_selector");
+  const scene_only_checkbox = document.getElementById("voice_matrix_scene_only_toggle");
+  const selected_scene_id = scene_selector_element ? scene_selector_element.value : "all";
+  const show_current_scene_only = scene_only_checkbox ? scene_only_checkbox.checked : false;
+  const chapters_list = Array.isArray(active_loaded_project_state_object.chapters)
+    ? active_loaded_project_state_object.chapters
+    : [];
+  const active_segments_for_selected_scene = (
+    selected_scene_id !== "all" &&
+    selected_scene_id === active_loaded_project_state_object.active_chapter_id
+  )
+    ? (active_loaded_project_state_object.scriptSegments || [])
+    : [];
+
+  let ordered_cast_descriptors = typeof classify_and_order_characters_for_scene === "function"
+    ? classify_and_order_characters_for_scene(
+        active_loaded_project_state_object.voiceMapping,
+        chapters_list,
+        selected_scene_id,
+        active_segments_for_selected_scene
+      )
+    : list_of_cast_names.map((character_name) => ({
+        character_name,
+        appearance_status: "all",
+        first_seen_scene_number: null,
+        first_seen_scene_title: null
+      }));
+
+  if (selected_scene_id !== "all" && show_current_scene_only) {
+    ordered_cast_descriptors = ordered_cast_descriptors.filter(
+      (descriptor) => descriptor.appearance_status !== "other_scene"
+    );
+  }
+
+  if (ordered_cast_descriptors.length === 0) {
+    cards_grid_wrapper_element.innerHTML = `
+      <div class="empty_state_screen grid-col-full vh-50">
+        <div class="empty_state_hex_glow text-gold border-gold-glow">
+          <svg viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2M9 7a4 4 0 1 0 0-8 4 4 0 0 0 0 8z"/></svg>
+        </div>
+        <h4 class="empty_state_title">No Characters Detected in This Scene Yet</h4>
+        <p class="empty_state_tagline">Parse or attribute dialogue for this scene in the Script Editor, or uncheck "Current Scene Only" to view the full cast.</p>
+      </div>
+    `;
+    return;
+  }
+
   // WHAT: Using a DocumentFragment to batch voice matrix cards in a single atomic DOM insertion.
   // WHY: Eliminates layout thrashing and reflow across character cards.
   const voice_matrix_cards_fragment = document.createDocumentFragment();
 
-  // WHAT: Iterating through mapped characters.
-  // WHY: Renders a control dashboard for each specific persona.
-  for (let cast_index = 0; cast_index < list_of_cast_names.length; cast_index++) {
-    const character_name_string = list_of_cast_names[cast_index];
+  // WHAT: Iterating through mapped characters (ordered with new scene characters first).
+  // WHY: Renders a control dashboard for each specific persona with visual status differentiation.
+  for (let cast_index = 0; cast_index < ordered_cast_descriptors.length; cast_index++) {
+    const cast_descriptor = ordered_cast_descriptors[cast_index];
+    const character_name_string = cast_descriptor.character_name;
     const character_timbre_details = active_loaded_project_state_object.voiceMapping[character_name_string];
 
     // WHAT: Ensure character always has a unique timeline color.
@@ -406,6 +464,16 @@ function populate_voice_matrix_configuration_cards() {
 
     const character_timbre_card_element = document.createElement("div");
     character_timbre_card_element.className = "character_timbre_card";
+    if (cast_descriptor.appearance_status === "new_in_scene") {
+      character_timbre_card_element.style.border = "2px solid rgba(16, 185, 129, 0.65)";
+      character_timbre_card_element.style.boxShadow = "0 0 18px rgba(16, 185, 129, 0.14)";
+    } else if (cast_descriptor.appearance_status === "returning_in_scene") {
+      character_timbre_card_element.style.border = "1px solid rgba(99, 102, 241, 0.5)";
+      character_timbre_card_element.style.background = "rgba(47, 39, 35, 0.68)";
+    } else if (cast_descriptor.appearance_status === "other_scene") {
+      character_timbre_card_element.style.opacity = "0.72";
+      character_timbre_card_element.style.border = "1px dashed rgba(157, 136, 62, 0.38)";
+    }
 
     // WHAT: Formatting the new Qwen3 DesignVoice schema fields into readable strings for the UI.
     // WHY: Keeps UI elements clean and ensures textareas display readable strings rather than "[object Object]".
@@ -487,10 +555,20 @@ function populate_voice_matrix_configuration_cards() {
       (character_entity_type === 'Creature' ? '🐾' :
       (character_entity_type === 'Narrator' ? '📖' : '👤'))));
 
+    // WHAT: Scene appearance badge distinguishing new characters from previously defined characters.
+    const scene_status_badge_html = cast_descriptor.appearance_status === "new_in_scene"
+      ? `<span class="badge radius-4 p-4-8 text-10 font-semibold" style="background: rgba(16, 185, 129, 0.18); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.5);" title="First appearance in this scene">✨ New in Scene</span>`
+      : (cast_descriptor.appearance_status === "returning_in_scene"
+        ? `<span class="badge radius-4 p-4-8 text-10 font-semibold" style="background: rgba(99, 102, 241, 0.18); color: #a5b4fc; border: 1px solid rgba(99, 102, 241, 0.5);" title="Previously defined in Scene ${cast_descriptor.first_seen_scene_number}">↩️ Scene ${cast_descriptor.first_seen_scene_number}</span>`
+        : (cast_descriptor.appearance_status === "other_scene"
+          ? `<span class="badge radius-4 p-4-8 text-10" style="background: rgba(157, 136, 62, 0.14); color: #CBB27B; border: 1px solid rgba(157, 136, 62, 0.32);" title="Does not appear in the selected scene">📖 Other Scene</span>`
+          : ""));
+
     // WHAT: Header buttons container with dynamic lock icon and delete button.
     // WHY: Groups the utility actions on the right side of the card header.
     const header_buttons_html = `
-      <div class="d-flex gap-6" style="margin-left: auto;">
+      <div class="d-flex gap-6 align-items-center" style="margin-left: auto;">
+        ${scene_status_badge_html}
         <button class="cyber_btn btn_secondary p-6-10 text-12 ${is_locked ? 'border-purple-glow text-purple' : 'border-glass-subtle text-muted'}" onclick="toggle_character_lock('${character_name_string.replace(/'/g, "\\'")}')" title="${is_locked ? 'Unlock Profile' : 'Lock Profile from AI Overwrites'}">
           ${is_locked ? '🔒' : '🔓'}
         </button>
@@ -897,18 +975,39 @@ function trigger_character_voice_test(character_name_string) {
   // Set up UI for 1 player (Normal)
   const emotions = ["normal"];
   container.innerHTML = ""; // Clear existing
+
+  const test_btn = document.getElementById(`test_btn_${character_name_string}`);
+  if (test_btn) {
+    test_btn.disabled = true;
+    test_btn.innerText = `⏳ Synthesizing (${active_test_workflow_label})...`;
+  }
   
   emotions.forEach(emotion => {
+    const safe_character_dom_id_segment = escape_voice_matrix_html_text(character_name_string);
+    const safe_character_js_argument = escape_voice_matrix_html_text(
+      character_name_string.replace(/\\/g, "\\\\").replace(/'/g, "\\'")
+    );
+    const safe_workflow_label = escape_voice_matrix_html_text(active_test_workflow_label);
     container.innerHTML += `
-      <div class="d-flex flex-column p-8 border-radius-4 gap-6 mb-8" style="background: rgba(0,0,0,0.2);">
-        <div class="d-flex align-items-center justify-content-between w-100">
-          <span class="text-10 text-muted" style="text-transform: capitalize; font-weight: 500;">${emotion} take (${active_test_workflow_label})</span>
-          <span id="test_status_${emotion}_${character_name_string}" class="text-10 text-gold">Queued...</span>
+      <div class="d-flex flex-column p-8 border-radius-4 gap-6 mb-8" style="background: rgba(250, 204, 21, 0.08); border: 1px solid rgba(250, 204, 21, 0.35);">
+        <div class="d-flex align-items-center justify-content-between w-100 gap-6">
+          <div class="d-flex align-items-center gap-6">
+            <span id="test_dot_${emotion}_${safe_character_dom_id_segment}" class="status_dot state_processing"></span>
+            <span class="text-10 text-muted" style="text-transform: capitalize; font-weight: 500;">${emotion} take (${safe_workflow_label})</span>
+          </div>
+          <span id="test_status_${emotion}_${safe_character_dom_id_segment}" class="text-11 font-semibold text-gold">Queued in ComfyUI...</span>
         </div>
-        <audio id="test_player_${emotion}_${character_name_string}" controls preload="metadata" class="w-100 d-none" style="height: 24px;"></audio>
-        <button id="test_lock_btn_${emotion}_${character_name_string}" class="cyber_btn btn_secondary text-10 p-4-8 mt-2 w-100 d-none" onclick="promote_test_take_to_anchor('${character_name_string.replace(/'/g, "\\'")}', '${emotion}')" title="Saves this take as the Character Anchor and exports it directly to ComfyUI for future generations.">⭐ Lock in character</button>
+        <audio id="test_player_${emotion}_${safe_character_dom_id_segment}" controls preload="metadata" class="w-100 d-none" style="height: 24px;"></audio>
+        <button id="test_lock_btn_${emotion}_${safe_character_dom_id_segment}" class="cyber_btn btn_secondary text-10 p-4-8 mt-2 w-100 d-none" onclick="promote_test_take_to_anchor('${safe_character_js_argument}', '${emotion}')" title="Saves this take as the Character Anchor and exports it directly to ComfyUI for future generations.">⭐ Lock in character</button>
       </div>
     `;
+
+    update_global_synthesis_activity_banner({
+      task_key: `test_${emotion}_${character_name_string}`,
+      status: "processing",
+      title: `Synthesizing Voice: ${character_name_string}`,
+      subtitle: `${active_test_workflow_label} — Queued in ComfyUI...`
+    });
     
     // Dispatch to API
     const test_segment_data = {
@@ -969,10 +1068,270 @@ function trigger_character_voice_test(character_name_string) {
   });
 }
 
+// WHAT: In-memory registry of active synthesis tasks for the global floating notification banner.
+const active_global_synthesis_tasks_map = new Map();
+let global_synthesis_banner_hide_timer = null;
+
+// WHAT: Updates the global floating synthesis notification banner across all tabs.
+// WHY:  Gives the user unmistakable real-time feedback whenever voice tests, anchors, or
+//       script lines are queued, actively processing in ComfyUI, completed, or failed.
+function update_global_synthesis_activity_banner({ task_key, status, title, subtitle }) {
+  const banner_el = document.getElementById("global_synthesis_activity_banner");
+  const dot_el = document.getElementById("global_synthesis_status_dot");
+  const title_el = document.getElementById("global_synthesis_banner_title");
+  const subtitle_el = document.getElementById("global_synthesis_banner_subtitle");
+  if (!banner_el || !dot_el || !title_el || !subtitle_el) return;
+
+  if (global_synthesis_banner_hide_timer) {
+    clearTimeout(global_synthesis_banner_hide_timer);
+    global_synthesis_banner_hide_timer = null;
+  }
+
+  const normalized_key = String(task_key || "default");
+  if (status === "processing" || status === "queued") {
+    active_global_synthesis_tasks_map.set(normalized_key, { title, subtitle });
+  } else {
+    active_global_synthesis_tasks_map.delete(normalized_key);
+  }
+
+  const active_count = active_global_synthesis_tasks_map.size;
+
+  if (active_count > 0) {
+    const first_active = Array.from(active_global_synthesis_tasks_map.values())[0];
+    banner_el.classList.remove("d-none");
+    banner_el.style.borderColor = "rgba(250, 204, 21, 0.7)";
+    dot_el.className = "status_dot state_processing";
+    title_el.className = "text-12 font-semibold text-gold";
+    title_el.textContent = active_count > 1
+      ? `${first_active.title} (+${active_count - 1} queued)`
+      : (title || first_active.title || "Synthesizing Voice...");
+    subtitle_el.textContent = subtitle || first_active.subtitle || "Running in ComfyUI...";
+    return;
+  }
+
+  if (status === "failed") {
+    banner_el.classList.remove("d-none");
+    banner_el.style.borderColor = "rgba(248, 113, 113, 0.75)";
+    dot_el.className = "status_dot state_failed";
+    title_el.className = "text-12 font-semibold text-coral";
+    title_el.textContent = title || "Voice Synthesis Failed";
+    subtitle_el.textContent = subtitle || "Check ComfyUI connection or logs.";
+    return;
+  }
+
+  if (status === "completed") {
+    banner_el.classList.remove("d-none");
+    banner_el.style.borderColor = "rgba(52, 211, 153, 0.7)";
+    dot_el.className = "status_dot state_completed";
+    title_el.className = "text-12 font-semibold text-emerald";
+    title_el.textContent = title || "Voice Synthesis Complete";
+    subtitle_el.textContent = subtitle || "Audio clip is ready to play.";
+    global_synthesis_banner_hide_timer = setTimeout(() => {
+      if (active_global_synthesis_tasks_map.size === 0) {
+        banner_el.classList.add("d-none");
+      }
+    }, 3500);
+  }
+}
+
+let comfyui_queue_modal_poll_timer = null;
+
+// WHAT: Opens the ComfyUI Queue Manager modal and starts live polling.
+function open_comfyui_queue_manager_modal() {
+  const modal_el = document.getElementById("comfyui_queue_manager_modal");
+  if (!modal_el) return;
+  modal_el.classList.remove("d-none");
+  refresh_comfyui_queue_manager_view();
+  if (comfyui_queue_modal_poll_timer) {
+    clearInterval(comfyui_queue_modal_poll_timer);
+  }
+  comfyui_queue_modal_poll_timer = setInterval(() => {
+    // WHAT: Auto-stop polling if the queue modal was hidden externally without calling close.
+    // WHY:  Prevents leaked background IPC polling intervals when users dismiss via CSS or tab changes.
+    const active_queue_modal_element = document.getElementById("comfyui_queue_manager_modal");
+    if (!active_queue_modal_element || active_queue_modal_element.classList.contains("d-none")) {
+      clearInterval(comfyui_queue_modal_poll_timer);
+      comfyui_queue_modal_poll_timer = null;
+      return;
+    }
+    refresh_comfyui_queue_manager_view();
+  }, 1200);
+}
+
+// WHAT: Closes the ComfyUI Queue Manager modal and stops polling.
+function close_comfyui_queue_manager_modal() {
+  const modal_el = document.getElementById("comfyui_queue_manager_modal");
+  if (modal_el) {
+    modal_el.classList.add("d-none");
+  }
+  if (comfyui_queue_modal_poll_timer) {
+    clearInterval(comfyui_queue_modal_poll_timer);
+    comfyui_queue_modal_poll_timer = null;
+  }
+}
+
+// WHAT: Queries backend queue status and renders active job + pending items list.
+async function refresh_comfyui_queue_manager_view() {
+  if (!window.audiobook_api || typeof window.audiobook_api.get_queue_status !== "function") return;
+
+  const state_pill = document.getElementById("queue_manager_state_pill");
+  const pause_resume_btn = document.getElementById("btn_queue_pause_resume");
+  const active_job_box = document.getElementById("queue_manager_active_job_box");
+  const pending_count_el = document.getElementById("queue_manager_pending_count");
+  const pending_list_el = document.getElementById("queue_manager_pending_list");
+  const navbar_badge = document.getElementById("navbar_queue_count_badge");
+
+  try {
+    const queue_data = await window.audiobook_api.get_queue_status();
+    const is_processing = Boolean(queue_data.is_processing);
+    const is_paused = Boolean(queue_data.is_paused);
+    const current_task = queue_data.current_task || null;
+    const active_items = Array.isArray(queue_data.active_items) ? queue_data.active_items : [];
+
+    if (navbar_badge) {
+      const total_count = active_items.length + (current_task ? 1 : 0);
+      if (total_count > 0) {
+        navbar_badge.textContent = `(${total_count})`;
+        navbar_badge.classList.remove("d-none");
+      } else {
+        navbar_badge.classList.add("d-none");
+      }
+    }
+
+    if (state_pill) {
+      if (is_paused) {
+        state_pill.textContent = "⏸️ Paused";
+        state_pill.style.background = "rgba(250, 204, 21, 0.2)";
+        state_pill.style.color = "#facc15";
+      } else if (is_processing || current_task) {
+        state_pill.textContent = "🟢 Running";
+        state_pill.style.background = "rgba(16, 185, 129, 0.2)";
+        state_pill.style.color = "#34d399";
+      } else {
+        state_pill.textContent = "⚪ Idle";
+        state_pill.style.background = "rgba(157, 136, 62, 0.16)";
+        state_pill.style.color = "#E4D1CA";
+      }
+    }
+
+    if (pause_resume_btn) {
+      pause_resume_btn.innerHTML = is_paused ? "▶️ Resume Queue" : "⏸️ Pause Queue";
+    }
+
+    if (active_job_box) {
+      if (current_task) {
+        const line_label = typeof current_task.index_position === "number"
+          ? `Line #${current_task.index_position + 1}`
+          : String(current_task.index_position || "Task");
+        const safe_active_speaker = escape_voice_matrix_html_text(current_task.speaker || "Unknown");
+        const safe_active_line_label = escape_voice_matrix_html_text(line_label);
+        const safe_active_text_preview = escape_voice_matrix_html_text(current_task.text_preview || "...");
+        active_job_box.innerHTML = `
+          <div class="p-10 radius-6" style="background: rgba(250, 204, 21, 0.08); border: 1px solid rgba(250, 204, 21, 0.45);">
+            <div class="d-flex justify-content-between align-items-center gap-8 mb-4">
+              <div class="d-flex align-items-center gap-6">
+                <span class="status_dot state_processing"></span>
+                <span class="text-12 font-semibold text-gold">Running Now: ${safe_active_speaker} (${safe_active_line_label})</span>
+              </div>
+              <button class="cyber_btn btn_secondary p-4-8 text-10 text-coral border-coral-glow" onclick="trigger_interrupt_active_comfyui_job()" title="Interrupt the currently running ComfyUI GPU job">⏹️ Stop Current</button>
+            </div>
+            <div class="text-11 text-muted" style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">"${safe_active_text_preview}"</div>
+          </div>
+        `;
+      } else {
+        active_job_box.innerHTML = `<div class="p-10 radius-6 text-11 text-muted" style="background: rgba(255,255,255,0.03); border: 1px solid var(--border-glass-subtle);">No job is actively running in ComfyUI right now.</div>`;
+      }
+    }
+
+    if (pending_count_el) {
+      pending_count_el.textContent = String(active_items.length);
+    }
+
+    if (pending_list_el) {
+      if (active_items.length === 0) {
+        pending_list_el.innerHTML = `<div class="p-12 text-center text-11 text-muted">Pending queue is empty.</div>`;
+      } else {
+        pending_list_el.innerHTML = active_items.map((item, idx) => {
+          const line_label = typeof item.index === "number" ? `Line #${item.index + 1}` : String(item.index);
+          const safe_task_id = escape_voice_matrix_html_text(String(item.task_id || "").replace(/\\/g, "\\\\").replace(/'/g, "\\'"));
+          const safe_index_attr = escape_voice_matrix_html_text(String(item.index).replace(/\\/g, "\\\\").replace(/'/g, "\\'"));
+          const safe_item_speaker = escape_voice_matrix_html_text(item.speaker || "Unknown");
+          const safe_item_line_label = escape_voice_matrix_html_text(line_label);
+          const safe_item_preview = escape_voice_matrix_html_text(item.text_preview || "...");
+          return `
+            <div class="d-flex justify-content-between align-items-center gap-8 p-8 radius-6" style="background: rgba(255,255,255,0.03); border: 1px solid var(--border-glass-subtle);">
+              <div style="min-width: 0;">
+                <div class="text-11 font-semibold text-high-contrast">#${idx + 1} · ${safe_item_speaker} <span class="text-muted">(${safe_item_line_label})</span></div>
+                <div class="text-10 text-muted" style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">"${safe_item_preview}"</div>
+              </div>
+              <button class="cyber_btn btn_secondary p-4-8 text-10 text-coral border-coral-glow" onclick="trigger_remove_queue_item('${safe_task_id}', '${safe_index_attr}')" title="Remove this item from the queue" style="flex-shrink: 0;">✕ Remove</button>
+            </div>
+          `;
+        }).join("");
+      }
+    }
+  } catch (queue_err) {
+    console.error("[Queue Manager] Failed to refresh queue status:", queue_err);
+  }
+}
+
+async function toggle_pause_resume_comfyui_queue() {
+  if (!window.audiobook_api) return;
+  const queue_data = await window.audiobook_api.get_queue_status();
+  if (queue_data.is_paused) {
+    await window.audiobook_api.resume_audio_queue();
+  } else {
+    await window.audiobook_api.pause_audio_queue();
+  }
+  await refresh_comfyui_queue_manager_view();
+}
+
+async function trigger_interrupt_active_comfyui_job() {
+  if (!window.audiobook_api || typeof window.audiobook_api.stop_and_clear_audio_queue !== "function") return;
+  await window.audiobook_api.stop_and_clear_audio_queue({
+    comfyui_api_url_address: typeof configuration_comfyui_api_url_address !== "undefined" ? configuration_comfyui_api_url_address : undefined,
+    interrupt_only: true
+  });
+  await refresh_comfyui_queue_manager_view();
+}
+
+async function trigger_remove_queue_item(task_id, index_position) {
+  if (!window.audiobook_api || typeof window.audiobook_api.remove_audio_queue_item !== "function") return;
+  const parsed_index = /^\d+$/.test(String(index_position)) ? Number(index_position) : index_position;
+  await window.audiobook_api.remove_audio_queue_item(task_id || undefined, parsed_index);
+  await refresh_comfyui_queue_manager_view();
+}
+
+async function trigger_stop_and_clear_comfyui_queue() {
+  if (!window.audiobook_api || typeof window.audiobook_api.stop_and_clear_audio_queue !== "function") return;
+  await window.audiobook_api.stop_and_clear_audio_queue({
+    comfyui_api_url_address: typeof configuration_comfyui_api_url_address !== "undefined" ? configuration_comfyui_api_url_address : undefined,
+    workspace_directory_path: typeof active_selected_workspace_directory_path !== "undefined" ? active_selected_workspace_directory_path : undefined,
+    project_name: active_loaded_project_state_object ? active_loaded_project_state_object.projectName : undefined,
+    interrupt_only: false
+  });
+  active_global_synthesis_tasks_map.clear();
+  const banner_el = document.getElementById("global_synthesis_activity_banner");
+  if (banner_el) banner_el.classList.add("d-none");
+  await refresh_comfyui_queue_manager_view();
+}
+
 // WHAT: Register listener to catch status updates specifically for test voice generation and master anchor saves.
 // WHY: We need to know when the audio is ready so we can show the native audio player.
 if (window.audiobook_api && window.audiobook_api.subscribe_to_generation_status_updates) {
   window.audiobook_api.subscribe_to_generation_status_updates((status_payload) => {
+    const task_identifier = status_payload.index_position;
+    if (typeof task_identifier === "number" || (typeof task_identifier === "string" && !task_identifier.startsWith("test_") && !task_identifier.startsWith("anchor_bake_"))) {
+      const line_num = typeof task_identifier === "number" ? task_identifier + 1 : task_identifier;
+      update_global_synthesis_activity_banner({
+        task_key: `line_${task_identifier}`,
+        status: status_payload.status,
+        title: status_payload.status === "completed"
+          ? `Line #${line_num} Ready`
+          : (status_payload.status === "failed" ? `Line #${line_num} Failed` : `Synthesizing Line #${line_num}...`),
+        subtitle: status_payload.message || (status_payload.status === "processing" ? "Generating audio in ComfyUI..." : "")
+      });
+    }
     // WHAT: Handling master anchor save status updates.
     // WHY: Updates the master anchor save button, status label, and inline player in real-time
     //      as the backend progresses through the VoiceDesign → FFmpeg → save pipeline.
@@ -995,6 +1354,15 @@ if (window.audiobook_api && window.audiobook_api.subscribe_to_generation_status_
       }
 
       if (resolved_character_display_name) {
+        update_global_synthesis_activity_banner({
+          task_key: `anchor_${resolved_character_display_name}`,
+          status: status_payload.status,
+          title: status_payload.status === "completed"
+            ? `Anchor Ready: ${resolved_character_display_name}`
+            : (status_payload.status === "failed" ? `Anchor Failed: ${resolved_character_display_name}` : `Locking Anchor: ${resolved_character_display_name}`),
+          subtitle: status_payload.message || (status_payload.status === "processing" ? "Calibrating voice anchor..." : "")
+        });
+
         const anchor_bake_status_element = document.getElementById(`anchor_bake_status_${resolved_character_display_name}`);
         const anchor_bake_button_element = document.getElementById(`anchor_bake_btn_${resolved_character_display_name}`);
 
@@ -1051,10 +1419,32 @@ if (window.audiobook_api && window.audiobook_api.subscribe_to_generation_status_
         
         const status_el = document.getElementById(`test_status_${emotion}_${resolved_character_name}`) || document.getElementById(`test_status_${emotion}_${character_name}`);
         const player_el = document.getElementById(`test_player_${emotion}_${resolved_character_name}`) || document.getElementById(`test_player_${emotion}_${character_name}`);
+        const dot_el = document.getElementById(`test_dot_${emotion}_${resolved_character_name}`) || document.getElementById(`test_dot_${emotion}_${character_name}`);
+        const test_btn_el = document.getElementById(`test_btn_${resolved_character_name}`) || document.getElementById(`test_btn_${character_name}`);
+
+        update_global_synthesis_activity_banner({
+          task_key: `test_${emotion}_${resolved_character_name}`,
+          status: status_payload.status,
+          title: status_payload.status === "completed"
+            ? `Voice Ready: ${resolved_character_name}`
+            : (status_payload.status === "failed" ? `Voice Failed: ${resolved_character_name}` : `Synthesizing Voice: ${resolved_character_name}`),
+          subtitle: status_payload.message || (status_payload.status === "processing" ? "Running in ComfyUI..." : "")
+        });
+
+        if (dot_el) {
+          dot_el.className = status_payload.status === "completed"
+            ? "status_dot state_completed"
+            : (status_payload.status === "failed" ? "status_dot state_failed" : "status_dot state_processing");
+        }
+
+        if (test_btn_el && (status_payload.status === "completed" || status_payload.status === "failed")) {
+          test_btn_el.disabled = false;
+          test_btn_el.innerText = test_btn_el.getAttribute("data-default-label") || "🎙️ Generate Test Phrase";
+        }
         
         if (status_el) {
           if (status_payload.status === "processing") {
-            status_el.innerText = "Processing...";
+            status_el.innerText = "Processing in ComfyUI...";
             status_el.style.color = "var(--accent-cyber-gold)";
           } else if (status_payload.status === "completed") {
             status_el.innerText = "Done";
@@ -2224,16 +2614,37 @@ async function promote_test_take_to_anchor(character_name_string, emotion) {
       character_timbre_details.anchorPhrase = character_timbre_details.testPhrase;
     }
     
+    // WHAT: Determine whether this character uses AuK or Drama 3 before promoting to clone mode.
+    // WHY:  Legacy Qwen3 characters without workflowType must still export a .qvp voice file, while
+    //       AuK and Drama 3 characters should automatically switch from instruct/TTS to voice cloning
+    //       once an anchor WAV is locked so subsequent synthesis clones the locked voice.
+    const active_wf_type = (character_timbre_details.workflowType || "").toLowerCase();
+    const active_synth_mode = (character_timbre_details.synthesisMode || "").toLowerCase();
+    const is_drama3_character =
+      active_wf_type.startsWith("drama3") || active_synth_mode.startsWith("drama3");
+    const is_auk_character =
+      active_wf_type.startsWith("auk") || active_synth_mode.startsWith("auk");
+    const is_auk_or_drama3_character = is_auk_character || is_drama3_character;
+
+    if (is_drama3_character) {
+      character_timbre_details.workflowType = "drama3_voice_clone";
+      character_timbre_details.synthesisMode = "drama3_clone";
+    } else if (is_auk_character) {
+      character_timbre_details.workflowType = "auk_voice_clone";
+      character_timbre_details.synthesisMode = "auk_clone";
+    }
+
     // WHAT: Saving project state to disk and rendering the UI layout.
     // WHY: Flushes the modified state variables to project_state.json and updates the DOM elements.
     trigger_project_state_disk_flush();
     populate_voice_matrix_configuration_cards();
-    
-    // WHAT: Automatically saving the newly saved character anchor to the ComfyUI models folder.
-    // WHY: Saves the user a manual step since anchoring natively implies saving the voice template for future use.
-    save_custom_voice_to_comfyui(character_name_string);
-    
-    alert("Test take successfully saved as Character Anchor and exported to ComfyUI!");
+
+    if (!is_auk_or_drama3_character) {
+      save_custom_voice_to_comfyui(character_name_string);
+      alert("Test take successfully saved as Character Anchor and exported to ComfyUI!");
+    } else {
+      alert("Test take successfully locked as Character Anchor WAV!");
+    }
   } else {
     if (lock_btn) {
       lock_btn.disabled = false;
@@ -2327,10 +2738,14 @@ function trigger_character_voice_mapping_reset(character_name_string) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
+  const pure_helpers_fallback = typeof DISTINCT_TIMELINE_PALETTE === "undefined"
+    ? require("./modules/voice_matrix_pure_helpers")
+    : null;
+
   module.exports = {
-    assign_unique_character_timeline_color,
-    DISTINCT_TIMELINE_PALETTE,
-    hsl_to_hex_color,
+    assign_unique_character_timeline_color: pure_helpers_fallback ? pure_helpers_fallback.assign_unique_character_timeline_color : assign_unique_character_timeline_color,
+    DISTINCT_TIMELINE_PALETTE: pure_helpers_fallback ? pure_helpers_fallback.DISTINCT_TIMELINE_PALETTE : DISTINCT_TIMELINE_PALETTE,
+    hsl_to_hex_color: pure_helpers_fallback ? pure_helpers_fallback.hsl_to_hex_color : hsl_to_hex_color,
     recompile_character_design_prompt,
     modify_character_accent,
     modify_character_accent_strength,

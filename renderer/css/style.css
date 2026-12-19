@@ -5,36 +5,44 @@
    CORE DESIGN SYSTEM & VARIABLE TOKENS
    ========================================================================= */
 :root {
-  /* USER-DEFINED HARMONIOUS PALETTE (HEX & HSL) */
-  --dark-slate-grey: #5B739A;
+  /* USER-DEFINED EARTHY PALETTE (EXACT SWATCHES) */
+  --terracotta: #BE533A;
+  --dark-naples-ochre: #D49F0A;
+  --sap-green: #51864F;
+  --light-greyish-magenta: #BF9DAB;
+  --brown-ochre: #9D883E;
+
+  /* LEGACY ALIASES (MAPPED TO NEW PALETTE FOR COMPATIBILITY) */
+  --dark-slate-grey: var(--brown-ochre);
   --vanilla-custard: #E4D1CA;
-  --honey-bronze: #D5AA2B;
-  --brown-red: #E9473D;
-  --night-bordeaux: #35292E;
+  --honey-bronze: var(--dark-naples-ochre);
+  --brown-red: var(--terracotta);
+  --night-bordeaux: #1E1816;
 
-  /* THEME STYLING VARIABLES */
-  --bg-cosmic-void: #03275B;       /* Deep Slate-Grey Night Base */
-  --bg-deep-space: #233A84;        /* Deep Slate Space Sidebar */
-  --bg-panel-glass: #485F86a6;     /* Cool tinted glass panels */
-  --bg-panel-hover: #485F86d9;
+  /* WARM DARK SURFACES (LETS EXACT SWATCHES STAY TRUE & ACCESSIBLE) */
+  --bg-cosmic-void: #1E1816;       /* Warm dark charcoal base (Y = 0.0099) */
+  --bg-deep-space: #261F1C;        /* Deep espresso sidebar (Y = 0.0148) */
+  --bg-panel-glass: #2F2723d9;     /* Warm tinted panel glass (solid equiv #2F2723, Y = 0.0218) */
+  --bg-panel-hover: #3A302Be6;     /* Elevated warm hover (solid equiv #3A302B, Y = 0.0319) */
   
-  --accent-cyber-purple: color-mix(in srgb, var(--brown-red), white 25%); /* Crimson Red for branding accent / dialogues */
-  --accent-cyber-purple-glow: #A8221D40;
+  /* WCAG 2.1 AA ACCENT TOKENS (ALL >= 4.5:1 ON #2F2723 PANEL & #3A302B HOVER) */
+  --accent-cyber-purple: #BF9DAB;          /* Light Greyish Magenta (6.01:1 panel / 5.27:1 hover) */
+  --accent-cyber-purple-glow: #BF9DAB33;
   
-  --accent-neon-blue: color-mix(in srgb, var(--dark-slate-grey), white 40%); /* Slate-grey for narrators */
-  --accent-neon-blue-glow: #485F8640;
+  --accent-neon-blue: #AF9845;             /* Brand-Safe Brown Ochre (4.52:1 even on hover) */
+  --accent-neon-blue-glow: #9D883E33;
   
-  --accent-cyber-gold: #e4b840;      /* Brand-Safe Honey Bronze (WCAG 2.1 AA 4.55:1 on dark glass) */
-  --accent-cyber-gold-glow: #D5AA2B2E;
+  --accent-cyber-gold: #D49F0A;            /* Exact Dark Naples Ochre (6.11:1 panel / 5.35:1 hover) */
+  --accent-cyber-gold-glow: #D49F0A2E;
 
-  --accent-emerald-green: #a4c56e; /* Brand-Safe Warm Green (WCAG 2.1 AA 4.52:1 on dark glass) */
-  --accent-coral-red: #ffa469;     /* Brand-Safe Coral (WCAG 2.1 AA 4.51:1 on dark glass) */
+  --accent-emerald-green: #6DA86B;         /* Brand-Safe Sap Green (4.56:1 even on hover) */
+  --accent-coral-red: #D58775;             /* Brand-Safe Terracotta (4.61:1 even on hover) */
 
-  /* ACCESSIBLE BUTTON BACKGROUND TOKENS (WCAG 2.1 AA >= 4.5:1 with pure white text) */
-  --btn-primary-bg: #c5504c;           /* Brand-Safe Crimson: 4.54:1 with white text */
-  --btn-primary-bg-hover: #b33e3a;     /* 5.25:1 */
-  --btn-danger-bg: #b85e1f;            /* Brand-Safe Deep Coral: 4.51:1 with white text */
-  --btn-danger-bg-hover: #9e4e16;      /* 5.50:1 */
+  /* ACCESSIBLE BUTTON BACKGROUND TOKENS (WCAG 2.1 AA >= 4.5:1 WITH #FFFFFF) */
+  --btn-primary-bg: #BE533A;               /* Exact Terracotta (4.68:1 with white text) */
+  --btn-primary-bg-hover: #A5442E;         /* 6.06:1 with white text */
+  --btn-danger-bg: #A5442E;                /* Deep Terracotta (6.06:1 with white text) */
+  --btn-danger-bg-hover: #8C3724;          /* 7.64:1 with white text */
   
   /* DIRECTORIAL BADGE BASE COLORS */
   --badge-intent-base: #8e44ad;
@@ -43,23 +51,23 @@
   --badge-volume-base: #e67e22;
   
   /* SELF-CORRECTING ALGORITHMIC COLORS */
-  --text-on-purple: var(--text-pure-white);
-  --text-on-blue: var(--text-pure-white);
-  --text-on-gold: var(--text-deep-shadow);
-  --text-on-emerald: var(--text-pure-white);
-  --text-on-coral: var(--text-pure-white);
+  --text-on-purple: var(--text-deep-shadow); /* #1E1816 on #BF9DAB = 7.20:1 */
+  --text-on-blue: var(--text-deep-shadow);   /* #1E1816 on #AF9845 = 6.22:1 */
+  --text-on-gold: var(--text-deep-shadow);   /* #1E1816 on #D49F0A = 7.32:1 */
+  --text-on-emerald: var(--text-deep-shadow);
+  --text-on-coral: var(--text-deep-shadow);
   
   --text-pure-white: #ffffff;
-  --text-high-contrast: var(--vanilla-custard);  /* Soft Vanilla Custard for high-contrast text (5.97:1 on dark glass) */
-  --text-standard-body: #CBB27B;  /* Muted Slate Grey body text */
-  --text-muted-cyan: #acbbd2;     /* Brand-Safe Slate/Cyan (WCAG 2.1 AA 4.52:1 on dark glass) */
-  --text-deep-shadow: #35292E;
+  --text-high-contrast: var(--vanilla-custard);  /* #E4D1CA (9.94:1 panel / 8.72:1 hover) */
+  --text-standard-body: #CBB27B;                 /* Warm sand/ochre body text (7.10:1 panel) */
+  --text-muted-cyan: #BF9DAB;                    /* Light Greyish Magenta (6.01:1 panel / 5.27:1 hover) */
+  --text-deep-shadow: #1E1816;
 
-  --border-glass-subtle: #485F8614;
-  --border-glass-active: #A8221D40;
+  --border-glass-subtle: #9D883E2E;
+  --border-glass-active: #BE533A66;
   
-  --shadow-diffuse: 0 12px 36px -8px #03275B99;
-  --shadow-purple-glow: 0 0 24px -2px #A8221D4D;
+  --shadow-diffuse: 0 12px 36px -8px #0D0A09CC;
+  --shadow-purple-glow: 0 0 24px -2px #BE533A40;
 
   --font-family-display: 'Outfit', sans-serif;
   --font-family-body: 'Plus Jakarta Sans', sans-serif;
@@ -430,7 +438,7 @@ body {
 }
 
 .form_text_field, .form_select_dropdown, .form_text_area {
-  background-color: rgba(3, 39, 91, 0.8);
+  background-color: rgba(30, 24, 22, 0.85);
   border: 1px solid var(--border-glass-subtle);
   border-radius: var(--border-radius-medium);
   padding: 12px 16px;
@@ -444,7 +452,7 @@ body {
 .form_text_field:focus, .form_select_dropdown:focus, .form_text_area:focus {
   border-color: var(--accent-cyber-purple);
   box-shadow: 0 0 12px var(--accent-cyber-purple-glow);
-  background-color: rgba(3, 39, 91, 0.95);
+  background-color: rgba(30, 24, 22, 0.96);
 }
 
 .form_text_area {
@@ -583,11 +591,89 @@ body {
   overflow: hidden;
 }
 
+.visuals_section_group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border-glass-subtle);
+}
+
+.visuals_section_group:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.visuals_section_heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted-cyan);
+}
+
+.visuals_source_label {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--text-muted-cyan);
+}
+
+.visuals_source_label.is_override {
+  color: var(--accent-cyber-gold);
+}
+
+.visuals_preview_image {
+  width: 100%;
+  max-height: 180px;
+  object-fit: cover;
+  border-radius: 6px;
+  border: 1px solid var(--border-glass-subtle);
+  background: rgba(0, 0, 0, 0.25);
+}
+
+.toolbar_tools_menu {
+  position: relative;
+}
+
+.toolbar_tools_menu summary {
+  list-style: none;
+  cursor: pointer;
+}
+
+.toolbar_tools_menu summary::-webkit-details-marker {
+  display: none;
+}
+
+.toolbar_tools_popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 60;
+  min-width: 190px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--bg-deep-space);
+  border: 1px solid rgba(157, 136, 62, 0.35);
+  box-shadow: var(--shadow-diffuse);
+}
+
+.toolbar_tools_popover .cyber_btn {
+  justify-content: flex-start;
+  text-align: left;
+}
+
 /* =========================================================================
    NEW DIRECTORIAL ORCHESTRATION PIPELINE CARD STYLING
    ========================================================================= */
 .directorial_item_card {
-  background: rgba(3, 39, 91, 0.55);
+  background: rgba(47, 39, 35, 0.72);
   border: 1px solid var(--border-glass-subtle);
   border-radius: var(--border-radius-medium);
   padding: 16px;
@@ -600,8 +686,8 @@ body {
 }
 
 .directorial_item_card:hover {
-  border-color: rgba(255, 255, 255, 0.25);
-  background: rgba(3, 39, 91, 0.8);
+  border-color: rgba(157, 136, 62, 0.45);
+  background: rgba(58, 48, 43, 0.88);
 }
 
 /* WHAT: Premium glow outlines for active synchronized editor cards. */
@@ -609,13 +695,13 @@ body {
 .screenplay_item_card.active_highlight_card {
   border-color: var(--accent-cyber-purple) !important;
   box-shadow: 0 0 16px var(--accent-cyber-purple-glow) !important;
-  background: rgba(3, 39, 91, 0.85) !important;
+  background: rgba(47, 39, 35, 0.92) !important;
 }
 
 .directorial_item_card.active_highlight_card {
   border-color: var(--accent-cyber-gold) !important;
   box-shadow: 0 0 16px var(--accent-cyber-gold-glow) !important;
-  background: rgba(3, 39, 91, 0.85) !important;
+  background: rgba(47, 39, 35, 0.92) !important;
 }
 
 .directorial_meta_badges_row {
@@ -754,13 +840,19 @@ details.directorial_vector_sliders_panel summary:hover {
 }
 
 .pane_header {
-  height: 60px;
+  min-height: 60px;
+  height: auto;
+  flex-shrink: 0;
+  position: relative;
+  z-index: 2;
   border-bottom: 1px solid var(--border-glass-subtle);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  padding: 0 24px;
-  background-color: rgba(3, 39, 91, 0.2);
+  gap: 10px;
+  padding: 10px 24px;
+  background-color: rgba(30, 24, 22, 0.45);
 }
 
 .pane_header_title {
@@ -772,6 +864,7 @@ details.directorial_vector_sliders_panel summary:hover {
 
 .pane_content_area {
   flex-grow: 1;
+  min-height: 0;
   padding: 24px;
   overflow-y: auto;
 }
@@ -803,7 +896,7 @@ details.directorial_vector_sliders_panel summary:hover {
 }
 
 .screenplay_item_card {
-  background: rgba(3, 39, 91, 0.5);
+  background: rgba(47, 39, 35, 0.68);
   border: 1px solid var(--border-glass-subtle);
   border-radius: var(--border-radius-medium);
   padding: 16px;
@@ -815,8 +908,8 @@ details.directorial_vector_sliders_panel summary:hover {
 }
 
 .screenplay_item_card:hover {
-  border-color: rgba(255, 255, 255, 0.15);
-  background: rgba(3, 39, 91, 0.7);
+  border-color: rgba(157, 136, 62, 0.35);
+  background: rgba(58, 48, 43, 0.85);
 }
 
 .screenplay_item_card.dialogue_type_card {
@@ -830,9 +923,9 @@ details.directorial_vector_sliders_panel summary:hover {
 /* Card item headers */
 .screenplay_card_meta_header {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
 }
 
 .speaker_select_pill {
@@ -1203,7 +1296,11 @@ select option {
   font-size: 14px;
   line-height: 1.5;
   outline: none;
-  resize: none;
+  resize: vertical;
+  field-sizing: content;
+  min-height: 3em;
+  max-height: 320px;
+  overflow-y: auto;
 }
 
 .screenplay_text_input:focus {
@@ -1334,7 +1431,7 @@ select option {
    ========================================================================= */
 .voice_matrix_cards_container {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(384px, 1fr));
   gap: 25px;
 }
 
@@ -1860,7 +1957,11 @@ select option {
   font-size: 14px;
   line-height: 1.5;
   outline: none;
-  resize: none;
+  resize: vertical;
+  field-sizing: content;
+  min-height: 3em;
+  max-height: 320px;
+  overflow-y: auto;
 }
 
 .screenplay_text_input:focus {
@@ -2045,7 +2146,7 @@ select option {
    ========================================================================= */
 .voice_matrix_cards_container {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(384px, 1fr));
   gap: 25px;
 }
 
@@ -2897,7 +2998,7 @@ select option {
 .fountain_modal_backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(3, 39, 91, 0.75);
+  background: rgba(18, 13, 12, 0.78);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
   display: flex;
@@ -2913,13 +3014,13 @@ select option {
 }
 
 .fountain_modal_panel {
-  background: linear-gradient(135deg, rgba(35, 58, 132, 0.95), rgba(72, 95, 134, 0.9));
-  border: 1px solid rgba(228, 209, 202, 0.2);
+  background: linear-gradient(135deg, rgba(38, 31, 28, 0.96), rgba(47, 39, 35, 0.94));
+  border: 1px solid rgba(157, 136, 62, 0.28);
   border-radius: 12px;
   width: 90%;
   max-width: 960px;
   max-height: 88vh;
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6), 0 0 30px rgba(168, 34, 29, 0.25);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6), 0 0 30px rgba(190, 83, 58, 0.2);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -2929,11 +3030,11 @@ select option {
 
 .fountain_modal_header {
   padding: 18px 24px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+  border-bottom: 1px solid rgba(157, 136, 62, 0.22);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  background: rgba(3, 39, 91, 0.4);
+  background: rgba(30, 24, 22, 0.55);
 }
 
 .fountain_modal_title {
@@ -3102,8 +3203,8 @@ select option {
 /* CONFIDENCE HEATMAP MINIMAP RAIL */
 .screenplay_minimap_container {
   width: 14px;
-  background: rgba(3, 39, 91, 0.6);
-  border-left: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(30, 24, 22, 0.72);
+  border-left: 1px solid rgba(157, 136, 62, 0.2);
   display: flex;
   flex-direction: column;
   position: relative;
@@ -3128,19 +3229,19 @@ select option {
 }
 
 .minimap_pip_green {
-  background: #7c9b45; /* High confidence >= 0.85 */
-  opacity: 0.7;
-}
-
-.minimap_pip_yellow {
-  background: #d5aa2b; /* Medium confidence 0.70-0.84 */
+  background: #51864F; /* Sap Green: High confidence >= 0.85 */
   opacity: 0.85;
 }
 
+.minimap_pip_yellow {
+  background: #D49F0A; /* Dark Naples Ochre: Medium confidence 0.70-0.84 */
+  opacity: 0.9;
+}
+
 .minimap_pip_red {
-  background: #d6793e; /* Low confidence < 0.70 or unknown or flagged */
+  background: #BE533A; /* Terracotta: Low confidence < 0.70 or unknown or flagged */
   opacity: 1.0;
-  box-shadow: 0 0 4px rgba(214, 121, 62, 0.8);
+  box-shadow: 0 0 4px rgba(190, 83, 58, 0.8);
 }
 
 /* DIRECTORIAL QUICK-PALETTE CHIPS */
@@ -3149,9 +3250,9 @@ select option {
   flex-wrap: wrap;
   gap: 6px;
   padding: 8px 12px;
-  background: rgba(3, 39, 91, 0.45);
+  background: rgba(30, 24, 22, 0.55);
   border-radius: 8px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(157, 136, 62, 0.2);
   margin-bottom: 10px;
 }
 
@@ -3260,7 +3361,7 @@ select option {
   backdrop-filter: blur(8px);
 }
 .scene_selector_dropdown {
-  background: rgba(3, 39, 91, 0.4);
+  background: rgba(30, 24, 22, 0.65);
   color: var(--text-high-contrast);
   border: 1px solid var(--border-glass-subtle);
   border-radius: var(--border-radius-medium);
@@ -3275,12 +3376,12 @@ select option {
   border-color: var(--accent-cyber-purple);
 }
 .scene_selector_dropdown optgroup {
-  background: #03275B;
-  color: var(--accent-gold);
+  background: #261F1C;
+  color: var(--accent-cyber-gold);
   font-weight: 700;
 }
 .scene_selector_dropdown option {
-  background: #0B1E38;
+  background: #1E1816;
   color: var(--text-high-contrast);
   padding: 4px 8px;
 }

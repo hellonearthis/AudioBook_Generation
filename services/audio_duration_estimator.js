@@ -5,11 +5,12 @@
  */
 
 // WHAT: Default parameters for speech duration calculation.
-// WHY: Calibrated against human narration cadence (~2.3 words/sec + 0.3s per punctuation mark).
-const DEFAULT_WORDS_PER_SECOND = 2.3;
+// WHY: Calibrated against natural audiobook narration cadence (~2.05 words/sec + 0.3s per punctuation mark)
+//      with a 0.9s floor so 1-2 word lines don't pad out and cause diffusion repetition.
+const DEFAULT_WORDS_PER_SECOND = 2.05;
 const DEFAULT_PUNCTUATION_PAUSE_WEIGHT = 0.3;
-const DEFAULT_BASE_DURATION_OFFSET = 0.5;
-const DEFAULT_MINIMUM_DURATION_SECONDS = 1.5;
+const DEFAULT_BASE_DURATION_OFFSET = 0.35;
+const DEFAULT_MINIMUM_DURATION_SECONDS = 0.9;
 const DEFAULT_MAXIMUM_DURATION_SECONDS = 28.0;
 
 /**
@@ -27,31 +28,44 @@ const DEFAULT_MAXIMUM_DURATION_SECONDS = 28.0;
  * @param {number} [options.maximum_seconds=28.0] - Clamping ceiling.
  * @returns {number} Estimated duration in seconds rounded to 1 decimal place.
  */
-function compute_speech_duration_seconds({
-  target_dialogue_text = "",
-  explicit_generation_seconds = null,
-  words_per_second = DEFAULT_WORDS_PER_SECOND,
-  punctuation_pause_weight = DEFAULT_PUNCTUATION_PAUSE_WEIGHT,
-  base_offset = DEFAULT_BASE_DURATION_OFFSET,
-  minimum_seconds = DEFAULT_MINIMUM_DURATION_SECONDS,
-  maximum_seconds = DEFAULT_MAXIMUM_DURATION_SECONDS
-}) {
-  if (explicit_generation_seconds !== null && explicit_generation_seconds !== undefined && !isNaN(Number(explicit_generation_seconds))) {
+function compute_speech_duration_seconds(options = {}) {
+  const {
+    target_dialogue_text = "",
+    explicit_generation_seconds = null,
+    words_per_second = DEFAULT_WORDS_PER_SECOND,
+    punctuation_pause_weight = DEFAULT_PUNCTUATION_PAUSE_WEIGHT,
+    base_offset = DEFAULT_BASE_DURATION_OFFSET,
+    minimum_seconds = DEFAULT_MINIMUM_DURATION_SECONDS,
+    maximum_seconds = DEFAULT_MAXIMUM_DURATION_SECONDS
+  } = options || {};
+
+  const is_blank_string = typeof explicit_generation_seconds === "string" && explicit_generation_seconds.trim() === "";
+  if (
+    explicit_generation_seconds !== null &&
+    explicit_generation_seconds !== undefined &&
+    typeof explicit_generation_seconds !== "boolean" &&
+    !is_blank_string
+  ) {
     const parsed_explicit_seconds = Number(explicit_generation_seconds);
-    return Math.max(1.0, Math.min(maximum_seconds, Math.round(parsed_explicit_seconds * 10) / 10));
+    if (Number.isFinite(parsed_explicit_seconds)) {
+      return Math.max(1.0, Math.min(maximum_seconds, Math.round(parsed_explicit_seconds * 10) / 10));
+    }
   }
 
-  const sanitized_text_string = (target_dialogue_text || "").trim();
+  const sanitized_text_string = typeof target_dialogue_text === "string" ? target_dialogue_text.trim() : "";
   if (!sanitized_text_string) {
     return minimum_seconds;
   }
 
+  const safe_words_per_second = Number.isFinite(words_per_second) && words_per_second > 0
+    ? words_per_second
+    : DEFAULT_WORDS_PER_SECOND;
   const calculated_word_count = sanitized_text_string.split(/\s+/).filter(Boolean).length;
   const punctuation_matches = sanitized_text_string.match(/[,.?!;:]/g) || [];
   const calculated_punctuation_count = punctuation_matches.length;
 
   const raw_calculated_duration_seconds =
-    (calculated_word_count / words_per_second) +
+    (calculated_word_count / safe_words_per_second) +
     (calculated_punctuation_count * punctuation_pause_weight) +
     base_offset;
 
@@ -80,12 +94,19 @@ function compute_adaptive_poll_interval_ms(elapsed_iteration_count) {
   }
 }
 
-module.exports = {
-  compute_speech_duration_seconds,
-  compute_adaptive_poll_interval_ms,
-  DEFAULT_WORDS_PER_SECOND,
-  DEFAULT_PUNCTUATION_PAUSE_WEIGHT,
-  DEFAULT_BASE_DURATION_OFFSET,
-  DEFAULT_MINIMUM_DURATION_SECONDS,
-  DEFAULT_MAXIMUM_DURATION_SECONDS
-};
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = {
+    compute_speech_duration_seconds,
+    compute_adaptive_poll_interval_ms,
+    DEFAULT_WORDS_PER_SECOND,
+    DEFAULT_PUNCTUATION_PAUSE_WEIGHT,
+    DEFAULT_BASE_DURATION_OFFSET,
+    DEFAULT_MINIMUM_DURATION_SECONDS,
+    DEFAULT_MAXIMUM_DURATION_SECONDS
+  };
+}
+
+if (typeof window !== "undefined") {
+  window.compute_speech_duration_seconds = compute_speech_duration_seconds;
+  window.compute_adaptive_poll_interval_ms = compute_adaptive_poll_interval_ms;
+}

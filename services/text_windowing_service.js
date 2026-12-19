@@ -19,7 +19,9 @@ function divide_text_into_sliding_overlapping_windows(text_content = "", max_chu
     return [];
   }
 
-  const sentence_pattern_regex = /[^.!?]+[.!?]+(?:\s+|$)/g;
+  // WHAT: Match punctuated sentences AND any trailing clause without terminal punctuation.
+  // WHY:  Without `|$`, trailing text such as a final heading or unpunctuated line was silently dropped.
+  const sentence_pattern_regex = /[^.!?]+(?:[.!?]+(?:\s+|$)|$)/g;
   let sentence_matches_list = text_content.match(sentence_pattern_regex);
 
   if (!sentence_matches_list || sentence_matches_list.length === 0) {

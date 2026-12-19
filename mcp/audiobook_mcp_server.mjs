@@ -52,6 +52,10 @@ const {
   probe_service_health
 } = require("../services/service_health_service");
 
+const {
+  write_json_file_atomically
+} = require("../services/atomic_file_service.js");
+
 // Default workspace root relative to project
 const DEFAULT_WORKSPACE_PATH = path.resolve(process.cwd(), "workspace");
 
@@ -64,9 +68,26 @@ const DEFAULT_WORKSPACE_PATH = path.resolve(process.cwd(), "workspace");
  * @returns {string} Absolute path to project folder.
  */
 function resolve_project_directory(workspace_path, project_name) {
-  const base_workspace = workspace_path ? path.resolve(process.cwd(), workspace_path) : DEFAULT_WORKSPACE_PATH;
-  const project_dir = path.join(base_workspace, project_name);
-  return project_dir;
+  const base_workspace_directory = workspace_path
+    ? path.resolve(process.cwd(), workspace_path)
+    : path.resolve(DEFAULT_WORKSPACE_PATH);
+  const safe_project_name_string = String(project_name || "").trim();
+  if (!safe_project_name_string) {
+    throw new Error("Project name must be a non-empty string.");
+  }
+
+  const resolved_project_directory = path.resolve(base_workspace_directory, safe_project_name_string);
+  const relative_escape_check = path.relative(base_workspace_directory, resolved_project_directory);
+  // WHAT: Reject any project_name that resolves outside base_workspace_directory or onto the root itself.
+  // WHY:  Enforces the docstring's traversal protection so inputs like "../secret" cannot read/write outside the workspace.
+  if (
+    !relative_escape_check ||
+    relative_escape_check.startsWith("..") ||
+    path.isAbsolute(relative_escape_check)
+  ) {
+    throw new Error(`Invalid project name "${safe_project_name_string}": path escapes workspace directory.`);
+  }
+  return resolved_project_directory;
 }
 
 /**
@@ -84,17 +105,15 @@ function read_project_state(project_dir) {
 }
 
 /**
- * WHAT: Writes project_state.json to disk.
+ * WHAT: Writes project_state.json atomically via a sibling temporary file and rename.
+ * WHY:  Prevents partial writes or process crashes from corrupting the project's state JSON.
  * 
  * @param {string} project_dir 
  * @param {Object} state_data 
  */
 function write_project_state(project_dir, state_data) {
-  if (!fs.existsSync(project_dir)) {
-    fs.mkdirSync(project_dir, { recursive: true });
-  }
-  const state_file = path.join(project_dir, "project_state.json");
-  fs.writeFileSync(state_file, JSON.stringify(state_data, null, 2), "utf-8");
+  const final_state_file_path = path.join(project_dir, "project_state.json");
+  write_json_file_atomically(final_state_file_path, state_data, 2);
 }
 
 // =========================================================================
@@ -641,6 +660,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const updated_mapping = create_imported_character_voice_record(
           state.voiceMapping || {},
           character_name,
+          source_audio_file_path,
           destination_wav_path
         );
         state.voiceMapping = updated_mapping;

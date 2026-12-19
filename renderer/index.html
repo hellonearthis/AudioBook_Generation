@@ -81,7 +81,10 @@
         <div class="navbar_page_title" id="active_page_navbar_title">Projects Dashboard</div>
         
         <!-- API CONFIGURATIONS & INTERFACE STATUS -->
-        <div class="navbar_controls d-flex align-items-center">
+        <div class="navbar_controls d-flex align-items-center gap-8">
+          <button id="btn_open_comfyui_queue_modal" class="cyber_btn btn_secondary p-4-8 text-11 radius-4 border-gold-glow text-gold mr-8" onclick="open_comfyui_queue_manager_modal()" title="View, pause, resume, interrupt, or remove entries from the ComfyUI synthesis queue">
+            📋 ComfyUI Queue <span id="navbar_queue_count_badge" class="d-none"></span>
+          </button>
           <button id="btn_reset_queue" class="cyber_btn btn_secondary d-none p-4-8 text-11 radius-4 border-coral text-coral mr-15" onclick="trigger_manual_queue_status_reset()" title="Force-clear stuck statuses and backend queue">
             <svg viewBox="0 0 24 24" width="12" height="12" stroke="currentColor" stroke-width="2" fill="none"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
             Reset Queue
@@ -182,15 +185,18 @@
             <button id="btn_next_scene" class="cyber_btn btn_secondary p-4-10 text-11 radius-6" onclick="jump_to_relative_scene(1)" title="Go to next scene (Ctrl+PageDown)">
               Next ▶
             </button>
-            <span id="scene_nav_stats" class="badge p-4-8 text-11 text-muted radius-4" style="background: rgba(3, 39, 91, 0.4);">
+            <span id="scene_nav_stats" class="badge p-4-8 text-11 text-muted radius-4" style="background: rgba(47, 39, 35, 0.72);">
               0 Scenes
             </span>
-            <span id="scene_attribution_status_badge" class="badge p-4-8 text-11 radius-4" style="background: rgba(3, 39, 91, 0.4); color: var(--text-muted-cyan);">
+            <span id="scene_attribution_status_badge" class="badge p-4-8 text-11 radius-4" style="background: rgba(47, 39, 35, 0.72); color: var(--text-muted-cyan);">
               Ready
             </span>
           </div>
 
           <div class="d-flex align-items-center gap-10">
+            <button id="btn_synthesize_current_scene" class="cyber_btn p-6-12 text-11 radius-6 text-gold border-gold-glow font-weight-600" onclick="trigger_synthesize_current_scene()" title="Generate audio only for the currently selected scene (preserves existing takes in other scenes)">
+              🎬 Synthesize Scene
+            </button>
             <button id="btn_process_all_scenes" class="cyber_btn btn_secondary p-6-12 text-11 radius-6 text-purple font-weight-600" onclick="trigger_process_all_scenes_dialogue()" title="Process dialogue attribution across all 115 scenes to discover who says what across the entire novel">
               ⚡ Process All Scenes
             </button>
@@ -198,7 +204,8 @@
               <span class="text-10 text-muted">Columns:</span>
               <button id="toggle_col_raw" class="cyber_btn btn_secondary p-4-8 text-10" style="opacity: 1;" onclick="toggle_editor_column(1)" title="Toggle visibility of raw source text column">Raw</button>
               <button id="toggle_col_screenplay" class="cyber_btn btn_secondary p-4-8 text-10" style="opacity: 1;" onclick="toggle_editor_column(2)" title="Toggle visibility of screenplay script editor column">Screenplay</button>
-              <button id="toggle_col_directorial" class="cyber_btn btn_secondary p-4-8 text-10" style="opacity: 1;" onclick="toggle_editor_column(3)" title="Toggle visibility of directorial orchestration column">Directorial</button>
+              <button id="toggle_col_directorial" class="cyber_btn btn_secondary p-4-8 text-10" style="opacity: 1;" onclick="toggle_editor_column(3)" title="Toggle visibility of line inspector column">Inspector</button>
+              <button id="toggle_col_visuals" class="cyber_btn btn_secondary p-4-8 text-10" style="opacity: 0.5;" onclick="toggle_editor_column(4)" title="Toggle visibility of scene and line visuals column">Visuals</button>
             </div>
           </div>
         </div>
@@ -238,8 +245,11 @@
           <!-- MIDDLE PANE: Structured Screenplay Cards -->
           <div class="editor_pane" id="editor_pane_screenplay">
             <div class="pane_header">
-              <span class="pane_header_title">2. Screenplay Script Editor</span>
-              <div class="d-flex gap-8 align-items-center">
+              <div class="d-flex align-items-center gap-10 flex-wrap">
+                <span class="pane_header_title">2. Screenplay Script Editor</span>
+                <span id="screenplay_header_scene_badge" class="badge radius-4 p-4-8 text-11 text-gold d-none" style="background: rgba(213, 170, 43, 0.14); border: 1px solid rgba(213, 170, 43, 0.4);"></span>
+              </div>
+              <div class="d-flex flex-wrap gap-8 align-items-center" style="min-width: 0; max-width: 100%;">
                 <select id="attribution_engine_selector" class="form_text_field p-4-8 radius-6 text-11" title="Select decision engine for dialogue attribution and emotional staging" onchange="save_global_configurations()">
                   <option value="laya" selected>⚡ Laya Fast (~20ms)</option>
                   <option value="hybrid">⚡🧠 Hybrid (Laya + llama)</option>
@@ -258,7 +268,7 @@
                 <button class="cyber_btn p-6-12 text-11 radius-6" onclick="trigger_queue_synthesis_all_lines()" title="Generate audio takes sequentially for all screenplay lines using assigned character voices">
                   Synthesize Classic
                 </button>
-                <div class="d-flex gap-6 align-items-center">
+                <div class="d-flex flex-wrap gap-6 align-items-center" style="min-width: 0; max-width: 100%;">
                   <button id="btn_triage_prev_doubt" class="cyber_btn btn_secondary p-6-10 text-11 radius-6 text-coral" onclick="jump_to_next_uncertain_line(-1)" title="Jump to previous low-confidence or flagged line (Shift+F8 or Ctrl+Up)">
                     ⏮️
                   </button>
@@ -271,27 +281,26 @@
                   <button id="btn_batch_speaker_reassign" class="cyber_btn btn_secondary p-6-10 text-11 radius-6" onclick="open_batch_speaker_reassign_modal()" title="Find & replace speaker: reassign all lines of a character to another">
                     🔄 Reassign
                   </button>
+                  <button id="btn_book_phonetics_dictionary" class="cyber_btn btn_secondary p-6-10 text-11 radius-6 text-cyan" onclick="open_book_phonetics_dictionary_modal()" title="Manage per-book phonetic respellings for character names, places, and special terms (saved to lexicon.json)">
+                    📖 Phonetics
+                  </button>
                   <button id="btn_auto_cast_suggestions" class="cyber_btn btn_secondary p-6-10 text-11 radius-6 text-emerald" onclick="auto_cast_suggested_voices()" title="Auto-match voices from Voice Matrix to characters based on Pass 1 age/gender/temperament">
-                    🎭 Auto-Cast
+                    Auto-Cast
                   </button>
-                  <button id="btn_fountain_export" class="cyber_btn btn_secondary p-6-10 text-11 radius-6" onclick="trigger_export_fountain_script()" title="Export script as open standard Fountain screenplay (.fountain) for editing in Beat or external tools">
-                    🖋️ Fountain
-                  </button>
-                  <button id="btn_batch_normalize_audio" class="cyber_btn btn_secondary p-6-10 text-11 radius-6 text-gold" onclick="trigger_batch_normalize_all_takes()" title="Level all synthesized audio takes in the project to EBU R128 (-19 LUFS) standard to balance volume across characters and scenes">
-                    🎚️ Level Audio (-19 LUFS)
-                  </button>
-                  <button id="btn_fountain_import" class="cyber_btn btn_secondary p-6-10 text-11 radius-6" onclick="trigger_import_fountain_script()" title="Import Fountain screenplay (.fountain) from Beat or human proofreaders">
-                    📥 Import
-                  </button>
-                  <button id="btn_script_analytics" class="cyber_btn btn_secondary p-6-10 text-11 radius-6" onclick="trigger_open_script_analytics_modal()" title="View Beat-style screenplay analytics: dialogue distribution, runtimes, casting tiers, and sanity audits">
-                    📊 Analytics
-                  </button>
-                  <button id="btn_outline_cards" class="cyber_btn btn_secondary p-6-10 text-11 radius-6" onclick="trigger_open_scene_outline_modal()" title="View scene outline index cards with character presence, synopses, and relationship dynamics">
-                    🗂️ Outline
-                  </button>
-                  <button id="btn_incremental_render" class="cyber_btn btn_secondary p-6-10 text-11 radius-6" onclick="trigger_open_revision_diff_modal()" title="Compare script revision against audio cache to re-render only dirty lines">
-                    ⚡ Diff Cache
-                  </button>
+                  <details class="toolbar_tools_menu">
+                    <summary class="cyber_btn btn_secondary p-6-10 text-11 radius-6">Tools</summary>
+                    <div class="toolbar_tools_popover">
+                      <button type="button" class="cyber_btn btn_secondary p-6-10 text-11 radius-6 w-100" onclick="trigger_apply_narrative_vocalizations()" title="Inject dialogue-tag vocalizations ([laughs], [sighs]) and standalone character beats">Apply Vocalizations</button>
+                      <button type="button" id="btn_batch_normalize_audio" class="cyber_btn btn_secondary p-6-10 text-11 radius-6 w-100 text-gold" onclick="trigger_batch_normalize_all_takes()" title="Level all synthesized audio takes in the project to EBU R128 (-19 LUFS)">Level Audio (-19 LUFS)</button>
+                      <button type="button" id="btn_fountain_export" class="cyber_btn btn_secondary p-6-10 text-11 radius-6 w-100" onclick="trigger_export_fountain_script()" title="Export script as open standard Fountain screenplay (.fountain)">Export Fountain</button>
+                      <button type="button" id="btn_fountain_import" class="cyber_btn btn_secondary p-6-10 text-11 radius-6 w-100" onclick="trigger_import_fountain_script()" title="Import Fountain screenplay (.fountain)">Import Fountain</button>
+                      <button type="button" id="btn_script_analytics" class="cyber_btn btn_secondary p-6-10 text-11 radius-6 w-100" onclick="trigger_open_script_analytics_modal()" title="View screenplay analytics">Analytics</button>
+                      <button type="button" id="btn_outline_cards" class="cyber_btn btn_secondary p-6-10 text-11 radius-6 w-100" onclick="trigger_open_scene_outline_modal()" title="View scene outline index cards">Outline</button>
+                      <button type="button" id="btn_incremental_render" class="cyber_btn btn_secondary p-6-10 text-11 radius-6 w-100" onclick="trigger_open_revision_diff_modal()" title="Compare script revision against audio cache">Diff Cache</button>
+                      <button type="button" class="cyber_btn btn_secondary p-6-10 text-11 radius-6 w-100" onclick="trigger_export_storyboard_manifest('json')">Storyboard JSON</button>
+                      <button type="button" class="cyber_btn btn_secondary p-6-10 text-11 radius-6 w-100" onclick="trigger_export_storyboard_manifest('csv')">Storyboard CSV</button>
+                    </div>
+                  </details>
                 </div>
               </div>
             </div>
@@ -327,6 +336,17 @@
             <!-- Hidden backward-compatibility stub for legacy tests -->
             <div id="directorial_segment_cards_wrapper" class="d-none"></div>
           </div>
+
+          <!-- TOGGLEABLE 4TH PANE: Scene & Line Visuals -->
+          <div class="editor_pane" id="editor_pane_visuals" style="display: none;">
+            <div class="pane_header">
+              <span class="pane_header_title">4. Visuals</span>
+              <span id="visuals_active_line_badge" class="badge radius-6 p-4-8 text-11 font-mono" style="background: rgba(191, 157, 171, 0.16); color: #BF9DAB; border: 1px solid rgba(191, 157, 171, 0.35);">Line 0</span>
+            </div>
+            <div class="pane_content_area scroll-smooth p-16 d-flex flex-column gap-16" id="editor_visuals_panel_container">
+              <!-- Rendered dynamically by render_editor_visuals_panel() -->
+            </div>
+          </div>
         </div>
       </section>
 
@@ -345,9 +365,29 @@
 
         <!-- Character Timbre Settings Cards Grid -->
         <div id="voice_matrix_functional_container" class="d-none">
-          <div class="d-flex justify-content-between align-items-center mb-25">
+          <div class="d-flex justify-content-between align-items-center mb-16 flex-wrap gap-12">
             <h3 class="production_panel_title mb-0">Cast Profiles & Timbre Configuration</h3>
-            <button class="cyber_btn btn_secondary" onclick="run_cast_discovery_pass_one()" title="Scan manuscript using local LLM to automatically discover character cast and relationship timelines">Scan Characters (Pass 1)</button>
+            <div class="d-flex align-items-center gap-10 flex-wrap">
+              <div id="voice_matrix_scene_filter_bar" class="d-none align-items-center gap-8">
+                <label class="text-12 text-muted" for="voice_matrix_scene_selector">Scene:</label>
+                <div class="d-flex align-items-center gap-4">
+                  <button id="btn_voice_matrix_prev_scene" class="cyber_btn btn_secondary p-6-10 text-12 radius-6" onclick="jump_voice_matrix_relative_scene(-1)" title="Previous Scene">◀</button>
+                  <button id="btn_voice_matrix_next_scene" class="cyber_btn btn_secondary p-6-10 text-12 radius-6" onclick="jump_voice_matrix_relative_scene(1)" title="Next Scene">▶</button>
+                </div>
+                <select id="voice_matrix_scene_selector" class="form_select_dropdown p-6-10 text-12" style="min-width: 210px; border: 1px solid #facc15; box-shadow: 0 0 8px rgba(250, 204, 21, 0.25);" onchange="handle_voice_matrix_scene_filter_change()" title="Filter and order characters by scene (New characters first, previously defined characters highlighted separately)">
+                  <option value="all">All Scenes (Full Cast)</option>
+                </select>
+                <label class="d-flex align-items-center gap-4 text-12 text-muted cursor-pointer" title="Hide characters that do not appear in the selected scene">
+                  <input type="checkbox" id="voice_matrix_scene_only_toggle" checked onchange="populate_voice_matrix_configuration_cards()" />
+                  <span>Current Scene Only</span>
+                </label>
+              </div>
+              <button class="cyber_btn btn_secondary" onclick="run_cast_discovery_pass_one()" title="Scan manuscript using local LLM to automatically discover character cast and relationship timelines">Scan Characters (Pass 1)</button>
+            </div>
+          </div>
+          <div id="voice_matrix_scene_legend_bar" class="d-none mb-16 gap-12 text-12 align-items-center flex-wrap">
+            <span class="badge radius-4 p-4-8" style="background: rgba(16, 185, 129, 0.16); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.45);">✨ New in Scene (Listed First)</span>
+            <span class="badge radius-4 p-4-8" style="background: rgba(99, 102, 241, 0.16); color: #a5b4fc; border: 1px solid rgba(99, 102, 241, 0.45);">↩️ Previously Defined Character</span>
           </div>
           <div class="voice_matrix_cards_container" id="voice_matrix_cards_grid">
             <!-- CARDS RENDERING HERE -->
@@ -803,6 +843,146 @@
     </div>
   </div>
 
+  <!-- GLOBAL ACTIVE SYNTHESIS NOTIFICATION BANNER -->
+  <div id="global_synthesis_activity_banner" class="d-none" style="position: fixed; bottom: 20px; right: 24px; z-index: 9500; min-width: 300px; max-width: 440px; background: rgba(38, 31, 28, 0.96); border: 1px solid rgba(212, 159, 10, 0.65); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55), 0 0 16px rgba(212, 159, 10, 0.2); border-radius: 10px; padding: 12px 16px; backdrop-filter: blur(12px);">
+    <div class="d-flex align-items-center justify-content-between gap-10">
+      <div class="d-flex align-items-center gap-10" style="min-width: 0;">
+        <span id="global_synthesis_status_dot" class="status_dot state_processing" style="flex-shrink: 0;"></span>
+        <div style="min-width: 0;">
+          <div id="global_synthesis_banner_title" class="text-12 font-semibold text-gold" style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">Synthesizing Voice...</div>
+          <div id="global_synthesis_banner_subtitle" class="text-11 text-muted" style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">Waiting for ComfyUI...</div>
+        </div>
+      </div>
+      <div class="d-flex align-items-center gap-6" style="flex-shrink: 0;">
+        <button class="cyber_btn btn_secondary p-4-8 text-10 radius-4 text-gold border-gold-glow" onclick="open_comfyui_queue_manager_modal()" title="Open ComfyUI Queue Manager to pause, stop, or remove items">📋 Queue</button>
+        <button class="fountain_modal_close_btn text-12" onclick="document.getElementById('global_synthesis_activity_banner').classList.add('d-none')" title="Dismiss notice">✕</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- COMFYUI QUEUE MANAGER MODAL -->
+  <div id="comfyui_queue_manager_modal" class="fountain_modal_backdrop d-none" onclick="if(event.target.id==='comfyui_queue_manager_modal') close_comfyui_queue_manager_modal()">
+    <div class="fountain_modal_panel max-w-600px" onclick="event.stopPropagation()" style="width: 92vw; max-width: 680px;">
+      <div class="fountain_modal_header">
+        <div class="fountain_modal_title d-flex align-items-center gap-10">
+          <span>📋 ComfyUI Synthesis Queue</span>
+          <span id="queue_manager_state_pill" class="badge radius-4 p-4-8 text-11" style="background: rgba(157, 136, 62, 0.16); color: #E4D1CA;">Idle</span>
+        </div>
+        <button class="fountain_modal_close_btn" onclick="close_comfyui_queue_manager_modal()" title="Close Queue Manager">✕</button>
+      </div>
+      <div class="fountain_modal_body">
+        <div class="d-flex justify-content-between align-items-center flex-wrap gap-8 mb-14">
+          <div class="d-flex align-items-center gap-8 flex-wrap">
+            <button id="btn_queue_pause_resume" class="cyber_btn btn_secondary p-6-12 text-11 radius-6 text-gold border-gold-glow" onclick="toggle_pause_resume_comfyui_queue()">⏸️ Pause Queue</button>
+            <button id="btn_queue_stop_clear" class="cyber_btn btn_secondary p-6-12 text-11 radius-6 text-coral border-coral-glow" onclick="trigger_stop_and_clear_comfyui_queue()">⏹️ Stop &amp; Clear All</button>
+          </div>
+          <button class="cyber_btn btn_secondary p-6-10 text-11 radius-6" onclick="refresh_comfyui_queue_manager_view()">🔄 Refresh</button>
+        </div>
+
+        <div id="queue_manager_active_job_box" class="mb-14"></div>
+
+        <div class="text-11 text-muted font-semibold mb-6">Pending Queue Items (<span id="queue_manager_pending_count">0</span>)</div>
+        <div id="queue_manager_pending_list" class="d-flex flex-column gap-8" style="max-height: 320px; overflow-y: auto;"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- BOOK PHONETICS DICTIONARY MODAL -->
+  <div id="book_phonetics_dictionary_modal" class="fountain_modal_backdrop d-none" onclick="if(event.target.id==='book_phonetics_dictionary_modal') close_book_phonetics_dictionary_modal()">
+    <div class="fountain_modal_panel max-w-600px" onclick="event.stopPropagation()" style="width: 92vw; max-width: 720px;">
+      <div class="fountain_modal_header">
+        <div class="fountain_modal_title d-flex align-items-center gap-10">
+          <span>📖 Book Phonetics Dictionary</span>
+          <span id="phonetics_modal_book_name" class="badge radius-4 p-4-8 text-11" style="background: rgba(191, 157, 171, 0.16); color: #BF9DAB;">Book</span>
+        </div>
+        <button class="fountain_modal_close_btn" onclick="close_book_phonetics_dictionary_modal()" title="Close Phonetics Dictionary">✕</button>
+      </div>
+      <div class="fountain_modal_body">
+        <div class="text-12 text-muted mb-12">
+          Define phonetic respellings for character names, places, and made-up words in this book. Rules are saved per book in <code>lexicon.json</code> and applied automatically before TTS synthesis.
+        </div>
+
+        <!-- Candidate Name / Rare Word Chips -->
+        <div class="mb-12">
+          <div class="d-flex justify-content-between align-items-center mb-6">
+            <span class="text-11 text-muted font-semibold">Suggested Names &amp; Terms (click to prefill)</span>
+            <button type="button" class="cyber_btn btn_secondary p-4-8 text-10 radius-4" onclick="refresh_book_phonetics_candidates()" title="Re-scan cast and manuscript text">🔍 Re-scan Book</button>
+          </div>
+          <div id="phonetics_candidates_chips" class="d-flex flex-wrap gap-6" style="max-height: 88px; overflow-y: auto;"></div>
+        </div>
+
+        <!-- Add / Edit Entry Form -->
+        <div class="p-10 mb-14" style="background: rgba(30, 24, 22, 0.65); border: 1px solid rgba(157, 136, 62, 0.3); border-radius: 6px;">
+          <div class="d-flex flex-wrap gap-8 mb-8">
+            <div style="flex: 1; min-width: 180px;">
+              <label class="text-11 text-muted d-block mb-4" for="phonetics_term_input">Word / Name</label>
+              <input id="phonetics_term_input" type="text" class="form_text_field" placeholder="e.g. Gurgeh" />
+            </div>
+            <div style="flex: 1; min-width: 180px;">
+              <label class="text-11 text-muted d-block mb-4" for="phonetics_replacement_input">Phonetic Respelling</label>
+              <input id="phonetics_replacement_input" type="text" class="form_text_field" placeholder="e.g. Ger-geh" />
+            </div>
+          </div>
+          <div class="d-flex flex-wrap align-items-center justify-content-between gap-8">
+            <div class="d-flex align-items-center gap-12 flex-wrap" style="flex: 1;">
+              <input id="phonetics_notes_input" type="text" class="form_text_field" style="flex: 1; min-width: 180px;" placeholder="Optional note (e.g. Main protagonist)" />
+              <label class="d-flex align-items-center gap-6 text-11 text-muted cursor-pointer">
+                <input id="phonetics_case_sensitive_checkbox" type="checkbox" />
+                <span>Exact Case</span>
+              </label>
+            </div>
+            <button type="button" class="cyber_btn p-6-12 text-11 radius-6 text-cyan" onclick="save_book_phonetics_entry_from_form()">➕ Save Rule</button>
+          </div>
+        </div>
+
+        <!-- Active Rules List -->
+        <div class="text-11 text-muted font-semibold mb-6">Saved Phonetic Rules (<span id="phonetics_entries_count">0</span>)</div>
+        <div id="phonetics_entries_list" class="d-flex flex-column gap-6 mb-14" style="max-height: 220px; overflow-y: auto;"></div>
+
+        <!-- Live Preview -->
+        <div class="p-10" style="background: rgba(30, 24, 22, 0.5); border: 1px solid rgba(157, 136, 62, 0.25); border-radius: 6px;">
+          <label class="text-11 text-muted font-semibold d-block mb-4" for="phonetics_preview_input">Live TTS Respelling Preview</label>
+          <input id="phonetics_preview_input" type="text" class="form_text_field mb-6" placeholder="Type a sample line (e.g. Gurgeh nodded to Yay Meristinoux.)" oninput="preview_book_phonetics_sample_text()" />
+          <div id="phonetics_preview_output" class="text-12 text-cyan font-mono">Type a sample sentence above to preview how TTS will read it.</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- VOCALIZATION / DELIVERY HINT POPUP MODAL -->
+  <div id="vocalization_hint_modal" class="fountain_modal_backdrop d-none" onclick="if(event.target.id==='vocalization_hint_modal') close_vocalization_hint_popup()">
+    <div class="fountain_modal_panel max-w-600px" onclick="event.stopPropagation()" style="width: 90vw; max-width: 560px;">
+      <div class="fountain_modal_header">
+        <div class="fountain_modal_title d-flex align-items-center gap-10">
+          <span>💡 Edit Suggestion</span>
+          <span id="vocalization_hint_line_badge" class="badge radius-4 p-4-8 text-11" style="background: rgba(250, 204, 21, 0.16); color: #fde047;">Line</span>
+        </div>
+        <button class="fountain_modal_close_btn" onclick="close_vocalization_hint_popup()" title="Close Suggestion">✕</button>
+      </div>
+      <div class="fountain_modal_body">
+        <div class="mb-10">
+          <div class="text-11 text-muted font-semibold mb-4">WHAT COULD BE CHANGED</div>
+          <div id="vocalization_hint_what_text" class="text-13 text-silver font-semibold"></div>
+        </div>
+        <div class="mb-12 p-10" style="background: rgba(30, 24, 22, 0.65); border: 1px solid rgba(212, 159, 10, 0.32); border-radius: 6px;">
+          <div class="text-11 text-muted font-semibold mb-4">WHY</div>
+          <div id="vocalization_hint_why_text" class="text-12 text-silver" style="line-height: 1.5;"></div>
+        </div>
+        <div class="mb-14">
+          <div class="text-11 text-muted font-semibold mb-4">EXCERPT</div>
+          <div id="vocalization_hint_excerpt_text" class="text-12 text-cyan font-mono"></div>
+        </div>
+        <div class="d-flex justify-content-between align-items-center gap-8 flex-wrap">
+          <button id="btn_dismiss_vocalization_hint" type="button" class="cyber_btn btn_secondary p-6-12 text-11 radius-6 text-muted">Dismiss Alert</button>
+          <div class="d-flex align-items-center gap-8">
+            <button id="btn_apply_vocalization_hint" type="button" class="cyber_btn p-6-12 text-11 radius-6 text-gold border-gold-glow d-none">➕ Insert Tag</button>
+            <button type="button" class="cyber_btn btn_secondary p-6-12 text-11 radius-6" onclick="close_vocalization_hint_popup()">Close</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- UNIVERSAL FLOATING TOOLTIP CONTAINER (Configured 16px lower on screen) -->
   <div id="cyber_floating_tooltip" role="tooltip" aria-hidden="true"></div>
 
@@ -812,12 +992,21 @@
   <!-- LOAD APPLICATION CORE CONTROLLER AND SCRIPTS -->
   <script src="../services/directorial_staging_service.js"></script>
   <script src="../services/accent_tuning_service.js"></script>
+  <script src="../services/audio_duration_estimator.js"></script>
+  <script src="../services/audio_prompt_formatter.js"></script>
+  <script src="../services/emotional_arc_service.js"></script>
+  <script src="../services/narrative_vocalization_service.js"></script>
+  <script src="../services/tts_engine_registry.js"></script>
   <script src="js/modules/editor_undo_history.js"></script>
   <script src="js/modules/editor_triage_pure.js"></script>
   <script src="js/modules/editor_cell_splitting.js"></script>
   <script src="js/modules/editor_card_templates.js"></script>
+  <script src="js/modules/editor_visuals_pure.js"></script>
+  <script src="js/modules/phonetics_dictionary_pure.js"></script>
   <script src="js/app.js"></script>
   <script src="js/editor.js"></script>
+  <script src="js/modules/editor_visuals_controller.js"></script>
+  <script src="js/phoneticsModal.js"></script>
   <script src="js/modules/voice_matrix_pure_helpers.js"></script>
   <script src="js/voiceMatrix.js"></script>
 </body>

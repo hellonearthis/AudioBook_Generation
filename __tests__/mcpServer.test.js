@@ -224,5 +224,38 @@ describe("AudioBooks MCP Server Protocol Specification", () => {
     expect(callResult.isError).toBe(true);
     expect(callResult.content[0].text).toContain("Unknown MCP tool: non_existent_tool");
   });
+
+  test("Rejects directory traversal attempts in project_name", async () => {
+    const os = require("os");
+    const temporaryWorkspacePath = fs.mkdtempSync(path.join(os.tmpdir(), "audiobooks-mcp-sec-"));
+    try {
+      const session = await executeMcpSession([
+        {
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "test", version: "1.0.0" } }
+        },
+        {
+          jsonrpc: "2.0",
+          id: 7,
+          method: "tools/call",
+          params: {
+            name: "audiobook_get_project_state",
+            arguments: {
+              workspace_path: temporaryWorkspacePath,
+              project_name: "../outside_secret"
+            }
+          }
+        }
+      ]);
+
+      const callResult = session.responses[1].result;
+      expect(callResult.isError).toBe(true);
+      expect(callResult.content[0].text).toContain("escapes workspace directory");
+    } finally {
+      fs.rmSync(temporaryWorkspacePath, { recursive: true, force: true });
+    }
+  });
 });
 

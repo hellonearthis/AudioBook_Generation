@@ -112,9 +112,15 @@ app.whenReady().then(() => {
       ".mp3": "audio/mpeg",
       ".ogg": "audio/ogg",
       ".flac": "audio/flac",
-      ".m4a": "audio/mp4"
+      ".m4a": "audio/mp4",
+      ".png": "image/png",
+      ".jpg": "image/jpeg",
+      ".jpeg": "image/jpeg",
+      ".webp": "image/webp",
+      ".gif": "image/gif",
+      ".bmp": "image/bmp"
     };
-    resolved_content_type_string = mime_type_lookup_table[file_extension_lowercase] || "audio/flac";
+    resolved_content_type_string = mime_type_lookup_table[file_extension_lowercase] || "application/octet-stream";
 
     try {
       const header_sample_buffer = Buffer.alloc(4);

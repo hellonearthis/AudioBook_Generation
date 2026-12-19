@@ -6,10 +6,21 @@
 
 // WHAT: Pre-compiled module-level regular expressions for narrative acoustic cues.
 // WHY: Hoisting regexes to module scope avoids repeatedly recompiling complex regex state machines across thousands of lines.
-const EXPLICIT_VOICE_REGEX = /(?:her|his|their|[a-zA-Z]+'s)\s+voice\s+(?:was|sounded|became|grew)\s+([^.]+)/i;
-const PARTICIPLE_VOICE_REGEX = /(?:her|his|their|[a-zA-Z]+'s)?\s*voice\s+(softening|cracking|breaking|dropping|rising|tightening|wavering|trembling|quivering|faltering|thickening)(?:[^,.]+)/i;
-const PREP_TONE_REGEX = /(?:in|with)\s+an?\s+([^.]+?)\s+(?:voice|tone|cadence|rasp|murmur|whisper|growl|inflection|diction)/i;
-const SPEECH_VERB_REGEX = /(?:,\s*)?(?:(?:the\s+[a-zA-Z\s]{1,30}?|[A-Z][a-zA-Z]+|she|he|they|[a-zA-Z]+)\s+)?(whispered|murmured|muttered|breathed|hissed|shouted|yelled|bellowed|screamed|gasped|choked|sobbed|snapped|barked|growled|spat|stammered|faltered|sighed|laughed|chuckled|replied|answered|said|asked|called|warned|commanded|inquired|demanded|implored|pleaded|jeered|taunted|teased|bantered)(?:\s+(softly|quietly|gently|faintly|flatly|coldly|monotonously|harshly|bitterly|sharply|wearily|tiredly|heavily|urgently|desperately|breathlessly|huskily|dryly|slowly|firmly|smoothly|questioningly|inquisitively|curiously|nervously|anxiously|playfully|mockingly|sardonically))?/i;
+const EXPLICIT_VOICE_REGEX = /\b(?:her|his|their|[a-zA-Z]+'s)\s+voice\s+(?:was|sounded|became|grew)\s+([^.]+)/i;
+const PARTICIPLE_VOICE_REGEX = /\b(?:(?:her|his|their|[a-zA-Z]+'s)\s+)?voice\s+(softening|cracking|breaking|dropping|rising|tightening|wavering|trembling|quivering|faltering|thickening)([^,.]*)/i;
+const PREP_TONE_REGEX = /\b(?:in|with)\s+an?\s+([^.]+?)\s+(?:voice|tone|cadence|rasp|murmur|whisper|growl|inflection|diction)\b/i;
+const SPEECH_VERB_REGEX = /(?:,\s*)?(?:(?:the\s+[a-zA-Z\s]{1,30}?|[a-zA-Z]+)\s+)?\b(whispered|murmured|muttered|breathed|hissed|shouted|yelled|bellowed|screamed|roared|gasped|choked|sobbed|snapped|barked|growled|spat|stammered|faltered|sighed|laughed|chuckled|replied|answered|said|asked|called|warned|commanded|inquired|demanded|implored|pleaded|jeered|taunted|teased|bantered)\b(?:\s+\b(softly|quietly|gently|faintly|flatly|coldly|monotonously|harshly|bitterly|sharply|wearily|tiredly|heavily|urgently|desperately|breathlessly|huskily|dryly|slowly|firmly|smoothly|questioningly|inquisitively|curiously|nervously|anxiously|playfully|mockingly|sardonically)\b)?/i;
+
+const ACOUSTIC_FLAG_PATTERNS = Object.freeze({
+  whisper: /\b(?:whisper\w*|murmur\w*)\b/i,
+  flat: /\b(?:flat|clipped)\b/i,
+  soft: /\b(?:softening|quiet\w*)\b/i,
+  hesitant: /\b(?:cracking|trembling)\b/i,
+  urgent: /\burgent\w*\b/i,
+  weary: /\b(?:weary|exhaustion)\b/i,
+  amused: /\bamused\b/i,
+  questioning: /\b(?:questioning|inquisitive|asking)\b/i
+});
 const VOICE_PREFIX_CLEANUP_REGEX = /^(?:her|his|their)\s+voice\s+(?:was|sounded|became|grew)\s+/i;
 
 /**
@@ -54,8 +65,9 @@ function extract_acoustic_cues_from_narrative_context(text) {
   // e.g. "her voice softening slightly against the warm cedar"
   const participle_voice_match = PARTICIPLE_VOICE_REGEX.exec(clean_text);
   if (participle_voice_match && participle_voice_match[0]) {
-    cues.vocal_clause = participle_voice_match[0].trim();
-    if (!cues.raw_acoustic_phrase) cues.raw_acoustic_phrase = cues.vocal_clause;
+    const participle_clause = participle_voice_match[0].trim();
+    if (!cues.vocal_clause) cues.vocal_clause = participle_clause;
+    if (!cues.raw_acoustic_phrase) cues.raw_acoustic_phrase = participle_clause;
   }
 
   // 3. Prepositional tone phrases:
@@ -74,37 +86,37 @@ function extract_acoustic_cues_from_narrative_context(text) {
     cues.speech_adverb = verb_match[2] ? verb_match[2].toLowerCase() : null;
   }
 
-  // Evaluate descriptive acoustic flags
-  const combined_search = `${clean_text} ${cues.raw_acoustic_phrase || ""}`.toLowerCase();
-  
-  if (cues.speech_verb === "whispered" || cues.speech_verb === "murmured" || cues.speech_verb === "breathed" || combined_search.includes("whisper") || combined_search.includes("murmur")) {
+  // Evaluate descriptive acoustic flags using word boundaries
+  const combined_search = `${clean_text} ${cues.raw_acoustic_phrase || ""}`;
+
+  if (cues.speech_verb === "whispered" || cues.speech_verb === "murmured" || cues.speech_verb === "breathed" || ACOUSTIC_FLAG_PATTERNS.whisper.test(combined_search)) {
     cues.is_whisper = true;
   }
   if (cues.speech_verb === "shouted" || cues.speech_verb === "yelled" || cues.speech_verb === "bellowed" || cues.speech_verb === "screamed" || cues.speech_verb === "roared") {
     cues.is_shout = true;
   }
-  if (combined_search.includes("flat") || combined_search.includes("clipped") || cues.speech_adverb === "flatly" || cues.speech_adverb === "coldly") {
+  if (ACOUSTIC_FLAG_PATTERNS.flat.test(combined_search) || cues.speech_adverb === "flatly" || cues.speech_adverb === "coldly") {
     cues.is_flat = true;
   }
-  if (cues.speech_adverb === "softly" || cues.speech_adverb === "quietly" || cues.speech_adverb === "gently" || combined_search.includes("softening") || combined_search.includes("quiet")) {
+  if (cues.speech_adverb === "softly" || cues.speech_adverb === "quietly" || cues.speech_adverb === "gently" || ACOUSTIC_FLAG_PATTERNS.soft.test(combined_search)) {
     cues.is_soft = true;
   }
   if (cues.speech_verb === "snapped" || cues.speech_verb === "barked" || cues.speech_verb === "growled" || cues.speech_adverb === "harshly" || cues.speech_adverb === "bitterly") {
     cues.is_harsh = true;
   }
-  if (cues.speech_verb === "stammered" || cues.speech_verb === "faltered" || cues.speech_verb === "choked" || combined_search.includes("cracking") || combined_search.includes("trembling")) {
+  if (cues.speech_verb === "stammered" || cues.speech_verb === "faltered" || cues.speech_verb === "choked" || ACOUSTIC_FLAG_PATTERNS.hesitant.test(combined_search)) {
     cues.is_hesitant = true;
   }
-  if (cues.speech_adverb === "urgently" || cues.speech_adverb === "desperately" || cues.speech_adverb === "breathlessly" || combined_search.includes("urgent")) {
+  if (cues.speech_adverb === "urgently" || cues.speech_adverb === "desperately" || cues.speech_adverb === "breathlessly" || ACOUSTIC_FLAG_PATTERNS.urgent.test(combined_search)) {
     cues.is_urgent = true;
   }
-  if (cues.speech_adverb === "wearily" || cues.speech_adverb === "tiredly" || combined_search.includes("weary") || combined_search.includes("exhaustion")) {
+  if (cues.speech_adverb === "wearily" || cues.speech_adverb === "tiredly" || ACOUSTIC_FLAG_PATTERNS.weary.test(combined_search)) {
     cues.is_weary = true;
   }
-  if (cues.speech_verb === "laughed" || cues.speech_verb === "chuckled" || combined_search.includes("amused")) {
+  if (cues.speech_verb === "laughed" || cues.speech_verb === "chuckled" || ACOUSTIC_FLAG_PATTERNS.amused.test(combined_search)) {
     cues.is_amused = true;
   }
-  if (cues.speech_verb === "asked" || cues.speech_verb === "inquired" || cues.speech_adverb === "questioningly" || cues.speech_adverb === "inquisitively" || combined_search.includes("questioning") || combined_search.includes("inquisitive") || combined_search.includes("asking")) {
+  if (cues.speech_verb === "asked" || cues.speech_verb === "inquired" || cues.speech_adverb === "questioningly" || cues.speech_adverb === "inquisitively" || ACOUSTIC_FLAG_PATTERNS.questioning.test(combined_search)) {
     cues.is_questioning = true;
   }
 
@@ -288,64 +300,94 @@ function enrich_script_segments_with_directorial_staging(script_segments, voice_
     return script_segments || [];
   }
 
-  const voice_map = voice_mapping || {};
+  const voice_map = voice_mapping && typeof voice_mapping === "object" ? voice_mapping : {};
   const active_relationships = Array.isArray(relationships) ? relationships : [];
 
-  for (let segment_index_counter = 0; segment_index_counter < script_segments.length; segment_index_counter++) {
-    const segment = script_segments[segment_index_counter];
+  const has_any_acoustic_signal = (cues_obj) => Boolean(
+    cues_obj && (
+      cues_obj.raw_acoustic_phrase ||
+      cues_obj.speech_verb ||
+      cues_obj.is_whisper || cues_obj.is_shout || cues_obj.is_flat ||
+      cues_obj.is_soft || cues_obj.is_harsh || cues_obj.is_hesitant ||
+      cues_obj.is_urgent || cues_obj.is_weary || cues_obj.is_amused ||
+      cues_obj.is_questioning
+    )
+  );
+
+  return script_segments.map((segment, segment_index_counter) => {
+    if (!segment || typeof segment !== "object") {
+      return segment;
+    }
 
     if (segment.type !== "dialogue") {
-      // WHAT: Supplying narrator segments with default storytelling style parameters.
-      // WHY: Guarantees every segment has predictable qwen_style parameters for downstream synthesis.
+      // WHAT: Supplying narrator segments with default storytelling style parameters without mutating input.
       if (!segment.qwen_style) {
-        segment.qwen_style = {
-          age_range: "Adult",
-          gender: "Unknown",
-          pitch: "medium",
-          vocal_texture: "clear, neutral studio presence",
-          pacing: "normal",
-          cadence: "steady cadence",
-          acting_persona: "omniscient storyteller",
-          vocal_technique: "steady rhythmic delivery",
-          rich_emotion: "neutral and observant"
+        return {
+          ...segment,
+          qwen_style: {
+            age_range: "Adult",
+            gender: "Unknown",
+            pitch: "medium",
+            vocal_texture: "clear, neutral studio presence",
+            pacing: "normal",
+            cadence: "steady cadence",
+            acting_persona: "omniscient storyteller",
+            vocal_technique: "steady rhythmic delivery",
+            rich_emotion: "neutral and observant"
+          }
         };
       }
-      continue;
+      return segment;
     }
 
-    // WHAT: Checking user lock status on dialogue cards.
+    // WHAT: Checking user lock status on dialogue cards (respect locks even if qwen_style is missing).
     // WHY: Preserves human directorial interventions as ground truth so automated passes do not overwrite them.
-    if (segment.is_user_locked && segment.direction && segment.direction !== "expressive delivery" && segment.qwen_style) {
-      continue;
+    if (segment.is_user_locked && segment.direction && segment.direction !== "expressive delivery") {
+      if (segment.qwen_style) {
+        return segment;
+      }
     }
 
-    // WHAT: Inspecting following narrator segment for succeeding speech tags (e.g., "her voice was flat...").
-    // WHY: In literary prose, authors often place the acoustic/prosodic tag immediately after dialogue.
-    let succeeding_context = "";
-    if (segment_index_counter + 1 < script_segments.length && script_segments[segment_index_counter + 1].type === "narrator") {
-      succeeding_context = script_segments[segment_index_counter + 1].text || "";
+    const next_segment = script_segments[segment_index_counter + 1];
+    const prev_segment = script_segments[segment_index_counter - 1];
+    const succeeding_context = next_segment && next_segment.type === "narrator" ? (next_segment.text || "") : "";
+    const preceding_context = prev_segment && prev_segment.type === "narrator" ? (prev_segment.text || "") : "";
+
+    const speaker_name = typeof segment.speaker === "string" && segment.speaker ? segment.speaker : "Character";
+    const speaker_profile = Object.hasOwn(voice_map, speaker_name) ? (voice_map[speaker_name] || {}) : {};
+    const normalized_speaker_name = speaker_name.trim().toLowerCase();
+
+    // Find active relationship matching modern (a/b, states) and legacy (source_character/target_character) schemas
+    const matched_relationship = active_relationships.find((rel) => {
+      if (!rel || typeof rel !== "object") return false;
+      const candidate_a = String(rel.a || rel.char_a || rel.source_character || "").trim().toLowerCase();
+      const candidate_b = String(rel.b || rel.char_b || rel.target_character || "").trim().toLowerCase();
+      return candidate_a === normalized_speaker_name || candidate_b === normalized_speaker_name;
+    }) || null;
+
+    let relevant_rel = matched_relationship;
+    if (matched_relationship && Array.isArray(matched_relationship.states) && matched_relationship.states.length > 0) {
+      const target_index = Number.isInteger(segment.index_position) ? segment.index_position : segment_index_counter;
+      const sorted_states = matched_relationship.states
+        .filter((s) => s && typeof s === "object")
+        .toSorted((a, b) => (a.from_segment ?? a.from?.segment ?? 0) - (b.from_segment ?? b.from?.segment ?? 0));
+      let active_state = sorted_states[0];
+      for (const candidate_state of sorted_states) {
+        const boundary = candidate_state.from_segment ?? candidate_state.from?.segment ?? 0;
+        if (boundary <= target_index) {
+          active_state = candidate_state;
+        } else {
+          break;
+        }
+      }
+      relevant_rel = active_state ? { ...matched_relationship, ...active_state } : matched_relationship;
     }
 
-    // WHAT: Inspecting preceding narrator segment for preceding speech tags (e.g., "In a low whisper, Mara answered:").
-    // WHY: Provides fallback context when the speech tag precedes the dialogue instead of following it.
-    let preceding_context = "";
-    if (segment_index_counter - 1 >= 0 && script_segments[segment_index_counter - 1].type === "narrator") {
-      preceding_context = script_segments[segment_index_counter - 1].text || "";
-    }
-
-    const speaker_name = segment.speaker || "Character";
-    const speaker_profile = voice_map[speaker_name] || {};
-
-    // Find active relationship between this speaker and any other character mentioned
-    const relevant_rel = active_relationships.find(rel => 
-      (rel.source_character === speaker_name || rel.target_character === speaker_name)
-    ) || null;
-
-    // Harvest acoustic cues from succeeding context (or preceding context if succeeding has none)
+    // Harvest acoustic cues from succeeding context (or preceding context if succeeding has no signals)
     let acoustic_cues = extract_acoustic_cues_from_narrative_context(succeeding_context);
-    if (!acoustic_cues || (!acoustic_cues.raw_acoustic_phrase && !acoustic_cues.speech_verb)) {
+    if (!has_any_acoustic_signal(acoustic_cues)) {
       const alt_cues = extract_acoustic_cues_from_narrative_context(preceding_context);
-      if (alt_cues && (alt_cues.raw_acoustic_phrase || alt_cues.speech_verb)) {
+      if (has_any_acoustic_signal(alt_cues)) {
         acoustic_cues = alt_cues;
       }
     }
@@ -358,18 +400,21 @@ function enrich_script_segments_with_directorial_staging(script_segments, voice_
       relevant_rel
     );
 
-    // Update segment direction and qwen_style
-    segment.direction = staged_style.direction;
-    if (!segment.emotion || segment.emotion === "calm") {
-      segment.emotion = staged_style.emotion;
+    if (segment.is_user_locked && segment.direction && segment.direction !== "expressive delivery") {
+      return {
+        ...segment,
+        qwen_style: staged_style.qwen_style
+      };
     }
-    segment.qwen_style = staged_style.qwen_style;
-    if (!segment.intent) {
-      segment.intent = staged_style.intent;
-    }
-  }
 
-  return script_segments;
+    return {
+      ...segment,
+      direction: staged_style.direction,
+      emotion: (!segment.emotion || segment.emotion === "calm") ? staged_style.emotion : segment.emotion,
+      qwen_style: staged_style.qwen_style,
+      intent: segment.intent || staged_style.intent
+    };
+  });
 }
 
 if (typeof module !== "undefined" && module.exports) {

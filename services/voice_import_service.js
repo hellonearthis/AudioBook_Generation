@@ -18,7 +18,11 @@ const ffmpegStatic = require("ffmpeg-static");
 ffmpeg.setFfmpegPath(ffmpegStatic);
 
 const { compute_cosine_similarity } = require("./voice_drift_qc_service");
-const { initialize_character_calibration_profile, save_character_calibration_profile } = require("./voice_calibration_service");
+const { initialize_character_calibration_profile } = require("./voice_calibration_service");
+const { resolve_safe_workspace_path } = require("./path_safety_service");
+const { build_sibling_temporary_file_path } = require("./atomic_file_service");
+
+const ALLOWED_REFERENCE_AUDIO_EXTENSIONS = new Set([".wav", ".mp3", ".m4a", ".flac", ".ogg"]);
 
 /**
  * WHAT: Standardized phonetic test sentences designed for voice tuning.
@@ -61,8 +65,17 @@ function standardize_character_identifier(raw_character_name) {
  */
 function transcode_or_copy_reference_audio(source_audio_file_path, destination_anchor_wav_path) {
   return new Promise((resolve, reject) => {
-    if (!filesystem_library.existsSync(source_audio_file_path)) {
+    if (!source_audio_file_path || !filesystem_library.existsSync(source_audio_file_path)) {
       return reject(new Error(`Source audio file does not exist at: ${source_audio_file_path}`));
+    }
+
+    const source_extension = path_library.extname(source_audio_file_path).toLowerCase();
+    if (!ALLOWED_REFERENCE_AUDIO_EXTENSIONS.has(source_extension)) {
+      return reject(new Error(`Unsupported reference audio format: ${source_extension || "(none)"}`));
+    }
+
+    if (path_library.resolve(source_audio_file_path) === path_library.resolve(destination_anchor_wav_path)) {
+      return resolve(true);
     }
 
     const destination_parent_directory = path_library.dirname(destination_anchor_wav_path);
@@ -70,28 +83,46 @@ function transcode_or_copy_reference_audio(source_audio_file_path, destination_a
       filesystem_library.mkdirSync(destination_parent_directory, { recursive: true });
     }
 
-    const source_extension = path_library.extname(source_audio_file_path).toLowerCase();
+    const temporary_wav_path = build_sibling_temporary_file_path(destination_anchor_wav_path);
+    const cleanup_temporary_file = () => {
+      if (filesystem_library.existsSync(temporary_wav_path)) {
+        try { filesystem_library.unlinkSync(temporary_wav_path); } catch (_) {}
+      }
+    };
 
-    // WHAT: If source is already uncompressed WAV, copy directly for maximum speed.
-    // WHY: Avoids unnecessary re-encoding loss.
+    // WHAT: If source is already uncompressed WAV, copy via sibling temp file and atomic rename.
+    // WHY: Avoids unnecessary re-encoding loss and prevents partial anchor files on failure.
     if (source_extension === ".wav") {
       try {
-        filesystem_library.copyFileSync(source_audio_file_path, destination_anchor_wav_path);
+        filesystem_library.copyFileSync(source_audio_file_path, temporary_wav_path);
+        filesystem_library.renameSync(temporary_wav_path, destination_anchor_wav_path);
         return resolve(true);
       } catch (copy_exception) {
+        cleanup_temporary_file();
         return reject(copy_exception);
       }
     }
 
-    // WHAT: For compressed formats (MP3, M4A, FLAC, OGG), transcode to clean 24kHz mono WAV.
-    // WHY: Guarantees full compatibility with TTS reference audio encoders.
+    // WHAT: For compressed formats (MP3, M4A, FLAC, OGG), transcode atomically to clean 24kHz mono WAV.
+    // WHY: Guarantees full compatibility with TTS reference audio encoders and avoids corrupt partial files.
     ffmpeg(source_audio_file_path)
       .toFormat("wav")
       .audioChannels(1)
       .audioFrequency(24000)
-      .on("end", () => resolve(true))
-      .on("error", (transcode_error) => reject(transcode_error))
-      .save(destination_anchor_wav_path);
+      .on("end", () => {
+        try {
+          filesystem_library.renameSync(temporary_wav_path, destination_anchor_wav_path);
+          resolve(true);
+        } catch (rename_error) {
+          cleanup_temporary_file();
+          reject(rename_error);
+        }
+      })
+      .on("error", (transcode_error) => {
+        cleanup_temporary_file();
+        reject(transcode_error);
+      })
+      .save(temporary_wav_path);
   });
 }
 
@@ -114,31 +145,37 @@ function create_imported_character_voice_record(
   destination_anchor_wav_path,
   optional_metadata = {}
 ) {
+  const safe_metadata = optional_metadata && typeof optional_metadata === "object" && !Array.isArray(optional_metadata)
+    ? optional_metadata
+    : {};
+  const safe_source_path = typeof source_audio_file_path === "string" ? source_audio_file_path : "";
   const sanitized_name = standardize_character_identifier(character_name);
   const now_timestamp = Date.now();
 
+  // WHAT: Spread optional metadata BEFORE authoritative identity/anchor fields.
+  // WHY:  Prevents caller metadata from accidentally wiping voice.reference_audio or is_locked.
   const character_record = {
+    ...safe_metadata,
     character_name: character_name,
     identifier: sanitized_name,
     is_locked: true,
     source: "imported_audio",
     is_100_percent_generated: false,
     skipped_voice_design: true,
-    original_source_file_path: source_audio_file_path,
+    original_source_file_path: safe_source_path,
     anchorFilePath: destination_anchor_wav_path,
     imported_at_timestamp: now_timestamp,
     tuning_status: "pending_phonetic_tuning",
     voice: {
       reference_audio: destination_anchor_wav_path,
-      description: `Direct audio import from ${path_library.basename(source_audio_file_path)}`,
-      gender: optional_metadata.gender || "unknown",
-      age_range: optional_metadata.age_range || "adult"
-    },
-    ...optional_metadata
+      description: `Direct audio import from ${safe_source_path ? path_library.basename(safe_source_path) : "audio file"}`,
+      gender: safe_metadata.gender || "unknown",
+      age_range: safe_metadata.age_range || "adult"
+    }
   };
 
   return Object.freeze({
-    ...existing_voice_mapping,
+    ...(existing_voice_mapping && typeof existing_voice_mapping === "object" ? existing_voice_mapping : {}),
     [character_name]: Object.freeze(character_record)
   });
 }
@@ -162,20 +199,29 @@ function create_phonetic_tuning_task_payload(
   sentence_key_or_custom_text = "rainbow_passage",
   tuning_options = {}
 ) {
+  const safe_options = tuning_options && typeof tuning_options === "object" ? tuning_options : {};
   const sanitized_name = standardize_character_identifier(character_name);
+  const is_known_sentence_key =
+    typeof sentence_key_or_custom_text === "string" &&
+    Object.hasOwn(PHONETIC_TUNING_SENTENCES, sentence_key_or_custom_text);
 
-  // WHAT: Resolve the phonetic sentence text.
-  let target_tuning_sentence = PHONETIC_TUNING_SENTENCES[sentence_key_or_custom_text];
-  if (!target_tuning_sentence) {
-    target_tuning_sentence = typeof sentence_key_or_custom_text === "string" && sentence_key_or_custom_text.trim().length > 0
+  // WHAT: Resolve the phonetic sentence text safely without hitting Object.prototype keys.
+  const target_tuning_sentence = is_known_sentence_key
+    ? PHONETIC_TUNING_SENTENCES[sentence_key_or_custom_text]
+    : (typeof sentence_key_or_custom_text === "string" && sentence_key_or_custom_text.trim().length > 0
       ? sentence_key_or_custom_text.trim()
-      : PHONETIC_TUNING_SENTENCES.rainbow_passage;
-  }
+      : PHONETIC_TUNING_SENTENCES.rainbow_passage);
 
-  const project_root = path_library.join(workspace_directory_path, project_name);
-  const anchor_wav_path = path_library.join(project_root, "audio", "anchors", `character_voice_${sanitized_name}.wav`);
-  const output_tuning_wav_path = path_library.join(
-    project_root,
+  const anchor_wav_path = resolve_safe_workspace_path(
+    workspace_directory_path,
+    project_name,
+    "audio",
+    "anchors",
+    `character_voice_${sanitized_name}.wav`
+  );
+  const output_tuning_wav_path = resolve_safe_workspace_path(
+    workspace_directory_path,
+    project_name,
     "audio",
     "calibration",
     `${sanitized_name}_phonetic_tuning_test.wav`
@@ -190,8 +236,8 @@ function create_phonetic_tuning_task_payload(
     reference_anchor_path: anchor_wav_path,
     output_tuning_wav_path,
     dialogue_text: target_tuning_sentence,
-    sentence_key: PHONETIC_TUNING_SENTENCES[sentence_key_or_custom_text] ? sentence_key_or_custom_text : "custom",
-    model_version: tuning_options.model_version || "AuK-02",
+    sentence_key: is_known_sentence_key ? sentence_key_or_custom_text : "custom",
+    model_version: safe_options.model_version || "AuK-02",
     target_emotion: "neutral",
     target_intensity: 0.3,
     created_at_timestamp: Date.now()
@@ -221,7 +267,7 @@ function evaluate_phonetic_tuning_take(
     character_name = "character",
     stt_accuracy_percentage = 98.0,
     chars_per_second = 14.2
-  } = diagnostic_context;
+  } = diagnostic_context || {};
 
   const similarity_score = compute_cosine_similarity(
     synthesized_take_embedding || [],
@@ -281,29 +327,35 @@ function register_voice_import_handlers(ipcMain) {
     }
 
     const sanitized_name = standardize_character_identifier(character_name);
-    const destination_anchor_wav_path = path_library.join(
-      workspace_directory_path,
-      project_name,
-      "audio",
-      "anchors",
-      `character_voice_${sanitized_name}.wav`
-    );
-
+    let destination_anchor_wav_path;
+    let legacy_anchor_path;
     try {
-      await transcode_or_copy_reference_audio(source_audio_file_path, destination_anchor_wav_path);
-
-      // Also create <name>_anchor.wav symlink/copy for fallback compatibility
-      const legacy_anchor_path = path_library.join(
+      destination_anchor_wav_path = resolve_safe_workspace_path(
+        workspace_directory_path,
+        project_name,
+        "audio",
+        "anchors",
+        `character_voice_${sanitized_name}.wav`
+      );
+      legacy_anchor_path = resolve_safe_workspace_path(
         workspace_directory_path,
         project_name,
         "audio",
         "anchors",
         `${sanitized_name}_anchor.wav`
       );
-      if (!filesystem_library.existsSync(legacy_anchor_path)) {
-        try {
-          filesystem_library.copyFileSync(destination_anchor_wav_path, legacy_anchor_path);
-        } catch (_) {}
+    } catch (path_validation_error) {
+      return { success: false, error: path_validation_error.message };
+    }
+
+    try {
+      await transcode_or_copy_reference_audio(source_audio_file_path, destination_anchor_wav_path);
+
+      // WHAT: Keep legacy <name>_anchor.wav synchronized on re-import so stale voices never persist.
+      try {
+        filesystem_library.copyFileSync(destination_anchor_wav_path, legacy_anchor_path);
+      } catch (legacy_copy_error) {
+        console.warn("[VoiceImport] Failed to sync legacy anchor copy:", legacy_copy_error.message);
       }
 
       const existing_voice_mapping = (current_project_state && current_project_state.voiceMapping) || {};
@@ -337,15 +389,22 @@ function register_voice_import_handlers(ipcMain) {
       tuning_options
     } = request_arguments || {};
 
-    const task_payload = create_phonetic_tuning_task_payload(
-      workspace_directory_path,
-      project_name,
-      character_name,
-      sentence_key_or_custom_text,
-      tuning_options
-    );
+    if (!workspace_directory_path || !project_name || !character_name) {
+      return { success: false, error: "Missing required parameters for phonetic tuning task." };
+    }
 
-    return { success: true, task_payload };
+    try {
+      const task_payload = create_phonetic_tuning_task_payload(
+        workspace_directory_path,
+        project_name,
+        character_name,
+        sentence_key_or_custom_text,
+        tuning_options
+      );
+      return { success: true, task_payload };
+    } catch (task_error) {
+      return { success: false, error: task_error.message };
+    }
   });
 
   // WHAT: Evaluates phonetic tuning take and updates character calibration profile.

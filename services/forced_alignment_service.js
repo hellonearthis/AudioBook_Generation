@@ -26,24 +26,26 @@ function compute_word_level_timestamps(
     .split(/\s+/)
     .filter(Boolean);
 
-  if (cleaned_words.length === 0 || !total_audio_duration_seconds || total_audio_duration_seconds <= 0) {
+  if (cleaned_words.length === 0 || !Number.isFinite(total_audio_duration_seconds) || total_audio_duration_seconds <= 0) {
     return [];
   }
 
-  // WHAT: If empirical STT token timestamps are provided, map directly.
+  // WHAT: If empirical STT token timestamps are provided, map directly with monotonic clamping.
   if (Array.isArray(stt_observed_tokens) && stt_observed_tokens.length === cleaned_words.length) {
     let current_start = 0.0;
     return Object.freeze(
       stt_observed_tokens.map((token, index) => {
-        const token_end = Math.min(total_audio_duration_seconds, token.timestamp_seconds);
+        const safe_token = token && typeof token === "object" ? token : {};
+        const raw_end = Number.isFinite(safe_token.timestamp_seconds) ? safe_token.timestamp_seconds : current_start;
+        const token_end = Math.max(current_start, Math.min(total_audio_duration_seconds, raw_end));
         const word_duration = Number((token_end - current_start).toFixed(3));
-        const item = {
+        const item = Object.freeze({
           index,
-          word: token.word,
+          word: String(safe_token.word ?? cleaned_words[index]),
           start_seconds: Number(current_start.toFixed(3)),
           end_seconds: Number(token_end.toFixed(3)),
           duration_seconds: Math.max(0.05, word_duration)
-        };
+        });
         current_start = token_end;
         return item;
       })
@@ -68,22 +70,22 @@ function compute_word_level_timestamps(
 
   for (let idx = 0; idx < cleaned_words.length; idx++) {
     const raw_word = cleaned_words[idx];
-    const duration = idx === cleaned_words.length - 1
-      ? Math.max(0.05, Number((total_audio_duration_seconds - current_time_accumulator).toFixed(3)))
-      : Number((word_weights[idx] * time_per_weight_unit).toFixed(3));
+    const raw_end = idx === cleaned_words.length - 1
+      ? total_audio_duration_seconds
+      : Math.min(total_audio_duration_seconds, current_time_accumulator + (word_weights[idx] * time_per_weight_unit));
+    const start_seconds = Number(Math.min(total_audio_duration_seconds, current_time_accumulator).toFixed(3));
+    const end_seconds = Number(Math.max(start_seconds, raw_end).toFixed(3));
+    const duration = Number((end_seconds - start_seconds).toFixed(3));
 
-    const start_seconds = Number(current_time_accumulator.toFixed(3));
-    const end_seconds = Number((start_seconds + duration).toFixed(3));
-
-    word_intervals.push({
+    word_intervals.push(Object.freeze({
       index: idx,
       word: raw_word,
       start_seconds,
       end_seconds,
       duration_seconds: duration
-    });
+    }));
 
-    current_time_accumulator += duration;
+    current_time_accumulator = end_seconds;
   }
 
   return Object.freeze(word_intervals);
@@ -95,12 +97,25 @@ function compute_word_level_timestamps(
  * @param {number} total_seconds 
  * @returns {string} Formatted timestamp string.
  */
+function escape_xml_attribute_value(raw_value) {
+  return String(raw_value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
 function format_seconds_to_webvtt_timestamp(total_seconds) {
-  const safe_seconds = Math.max(0, total_seconds || 0);
-  const hours = Math.floor(safe_seconds / 3600);
-  const minutes = Math.floor((safe_seconds % 3600) / 60);
-  const seconds = Math.floor(safe_seconds % 60);
-  const milliseconds = Math.floor((safe_seconds % 1) * 1000);
+  if (!Number.isFinite(total_seconds)) {
+    return "00:00:00.000";
+  }
+  const safe_seconds = Math.max(0, total_seconds);
+  const total_milliseconds = Math.round(safe_seconds * 1000);
+  const hours = Math.floor(total_milliseconds / 3600000);
+  const minutes = Math.floor((total_milliseconds % 3600000) / 60000);
+  const seconds = Math.floor((total_milliseconds % 60000) / 1000);
+  const milliseconds = total_milliseconds % 1000;
 
   const pad = (num, digits = 2) => String(num).padStart(digits, "0");
   return `${pad(hours)}:${pad(minutes)}:${pad(seconds)}.${pad(milliseconds, 3)}`;
@@ -118,15 +133,18 @@ function export_webvtt_cues(word_intervals, timeline_offset_seconds = 0) {
     return "WEBVTT\n\n";
   }
 
+  const safe_offset = Number.isFinite(timeline_offset_seconds) ? timeline_offset_seconds : 0;
   const lines = ["WEBVTT", ""];
 
   for (let idx = 0; idx < word_intervals.length; idx++) {
     const item = word_intervals[idx];
-    const cue_start = format_seconds_to_webvtt_timestamp(item.start_seconds + timeline_offset_seconds);
-    const cue_end = format_seconds_to_webvtt_timestamp(item.end_seconds + timeline_offset_seconds);
+    if (!item) continue;
+    const cue_start = format_seconds_to_webvtt_timestamp(item.start_seconds + safe_offset);
+    const cue_end = format_seconds_to_webvtt_timestamp(item.end_seconds + safe_offset);
+    const safe_cue_text = String(item.word || "").replace(/\r?\n/g, " ").replace(/-->/g, "->");
     lines.push(`${idx + 1}`);
     lines.push(`${cue_start} --> ${cue_end}`);
-    lines.push(item.word);
+    lines.push(safe_cue_text);
     lines.push("");
   }
 
@@ -151,22 +169,29 @@ function export_epub3_smil_media_overlay(smil_payload) {
     xhtml_content_document_path = "chapter1.xhtml",
     audio_file_relative_path = "audio/chapter1.mp3",
     word_intervals = []
-  } = smil_payload;
+  } = smil_payload || {};
+
+  const safe_chapter_id = escape_xml_attribute_value(chapter_id);
+  const safe_xhtml_path = escape_xml_attribute_value(xhtml_content_document_path);
+  const safe_audio_path = escape_xml_attribute_value(audio_file_relative_path);
 
   const xml_lines = [
     '<?xml version="1.0" encoding="utf-8"?>',
     '<smil xmlns="http://www.w3.org/ns/SMIL" xmlns:epub="http://www.idpf.org/2007/ops" version="3.0">',
-    `  <body id="${chapter_id}_overlay">`,
-    `    <seq id="${chapter_id}_seq" epub:textref="${xhtml_content_document_path}">`
+    `  <body id="${safe_chapter_id}_overlay">`,
+    `    <seq id="${safe_chapter_id}_seq" epub:textref="${safe_xhtml_path}">`
   ];
 
   for (let idx = 0; idx < word_intervals.length; idx++) {
     const item = word_intervals[idx];
+    if (!item) continue;
     const word_id = `w_${idx + 1}`;
+    const start_sec = Number.isFinite(item.start_seconds) ? item.start_seconds : 0;
+    const end_sec = Number.isFinite(item.end_seconds) ? item.end_seconds : start_sec;
     xml_lines.push(
       `      <par id="par_${idx + 1}">`,
-      `        <text src="${xhtml_content_document_path}#${word_id}"/>`,
-      `        <audio src="${audio_file_relative_path}" clipBegin="${item.start_seconds}s" clipEnd="${item.end_seconds}s"/>`,
+      `        <text src="${safe_xhtml_path}#${word_id}"/>`,
+      `        <audio src="${safe_audio_path}" clipBegin="${start_sec}s" clipEnd="${end_sec}s"/>`,
       `      </par>`
     );
   }

@@ -578,7 +578,7 @@ function format_character_timbre_card_inner_html(template_context_configuration)
           </div>
         </div>
         
-        <button class="cyber_btn btn_primary w-100 text-11 p-6 mb-10" onclick="trigger_character_voice_test('${escaped_character_name}')" title="${is_clone_engine ? ('Generates a test clip using ' + (is_drama3_clone_mode ? 'Drama 3' : 'AuK') + ' Zero-Shot Voice Clone from the loaded reference audio.') : ('Generates a test clip using ' + (is_drama3_tts_mode ? 'Drama 3' : 'AuK') + ' TTS from seed and text.')}">
+        <button id="test_btn_${character_name_string}" data-default-label="${is_drama3_clone_mode ? '🧬 Generate Test Phrase (Drama 3 Clone)' : (is_drama3_tts_mode ? '🎭 Generate Test Phrase (Drama 3 TTS)' : (is_auk_clone_mode ? '🧬 Generate Test Phrase (AuK Clone)' : '🎙️ Generate Test Phrase (AuK Voice Design)'))}" class="cyber_btn btn_primary w-100 text-11 p-6 mb-10" onclick="trigger_character_voice_test('${escaped_character_name}')" title="${is_clone_engine ? ('Generates a test clip using ' + (is_drama3_clone_mode ? 'Drama 3' : 'AuK') + ' Zero-Shot Voice Clone from the loaded reference audio.') : ('Generates a test clip using ' + (is_drama3_tts_mode ? 'Drama 3' : 'AuK') + ' TTS from seed and text.')}">
           ${is_drama3_clone_mode ? '🧬 Generate Test Phrase (Drama 3 Clone)' : (is_drama3_tts_mode ? '🎭 Generate Test Phrase (Drama 3 TTS)' : (is_auk_clone_mode ? '🧬 Generate Test Phrase (AuK Clone)' : '🎙️ Generate Test Phrase (AuK Voice Design)'))}
         </button>
         
@@ -589,6 +589,236 @@ function format_character_timbre_card_inner_html(template_context_configuration)
 
     </div>
   `;
+}
+
+/**
+ * WHAT: Collects character names from voiceMapping that appear in a given scene/chapter.
+ * WHY:  Inspects parsed scriptSegments first and falls back to whole-word matching on raw_text
+ *       so scenes work both before and after dialogue attribution.
+ *
+ * @param {Readonly<Object>} scene_chapter_object
+ * @param {readonly string[]} all_cast_names
+ * @returns {Set<string>} Set of matching cast names from all_cast_names.
+ */
+/**
+ * WHAT: Builds a boundary-safe case-insensitive RegExp for matching a character name in prose.
+ * WHY:  Standard `\b` fails around names that start or end with punctuation (e.g. "Mr. X", "J.K.",
+ *       "Drone #2"). Precompiling once per classification avoids thousands of repeated RegExp
+ *       allocations across long multi-scene novels.
+ *
+ * @param {string} character_name
+ * @returns {RegExp}
+ */
+function compile_character_name_search_regex(character_name) {
+  const escaped_character_name = character_name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const leading_boundary = /^\w/.test(character_name) ? "\\b" : "(?:^|[^\\w])";
+  const trailing_boundary = /\w$/.test(character_name) ? "\\b" : "(?:$|[^\\w])";
+  return new RegExp(`${leading_boundary}${escaped_character_name}${trailing_boundary}`, "i");
+}
+
+/**
+ * WHAT: Collects character names from voiceMapping that appear in a given scene/chapter.
+ * WHY:  Inspects parsed scriptSegments first and falls back to boundary-safe matching on raw_text
+ *       so scenes work both before and after dialogue attribution. Accepts optional precompiled
+ *       regexes and an exclusion set to keep multi-scene scans fast.
+ *
+ * @param {Readonly<Object>} scene_chapter_object
+ * @param {readonly string[]} all_cast_names
+ * @param {ReadonlyMap<string, RegExp>} [precompiled_name_regex_map]
+ * @param {ReadonlySet<string>} [already_discovered_character_names]
+ * @returns {Set<string>} Set of matching cast names from all_cast_names.
+ */
+function collect_characters_present_in_scene(
+  scene_chapter_object,
+  all_cast_names,
+  precompiled_name_regex_map = null,
+  already_discovered_character_names = null
+) {
+  const present_characters = new Set();
+  if (!scene_chapter_object || !Array.isArray(all_cast_names)) {
+    return present_characters;
+  }
+
+  const normalized_name_lookup = new Map();
+  for (let name_index = 0; name_index < all_cast_names.length; name_index++) {
+    const cast_name = all_cast_names[name_index];
+    normalized_name_lookup.set(cast_name.trim().toLowerCase(), cast_name);
+  }
+
+  const scene_segments = Array.isArray(scene_chapter_object.scriptSegments)
+    ? scene_chapter_object.scriptSegments
+    : [];
+
+  for (let segment_index = 0; segment_index < scene_segments.length; segment_index++) {
+    const segment_item = scene_segments[segment_index];
+    if (segment_item && segment_item.speaker) {
+      const matched_name = normalized_name_lookup.get(String(segment_item.speaker).trim().toLowerCase());
+      if (matched_name) {
+        present_characters.add(matched_name);
+      }
+    }
+  }
+
+  const raw_scene_text = typeof scene_chapter_object.raw_text === "string"
+    ? scene_chapter_object.raw_text
+    : "";
+
+  if (raw_scene_text.trim().length > 0) {
+    for (let name_index = 0; name_index < all_cast_names.length; name_index++) {
+      const cast_name = all_cast_names[name_index];
+      if (
+        cast_name === "Narrator" ||
+        present_characters.has(cast_name) ||
+        (already_discovered_character_names && already_discovered_character_names.has(cast_name))
+      ) {
+        continue;
+      }
+      const character_name_regex = precompiled_name_regex_map && precompiled_name_regex_map.has(cast_name)
+        ? precompiled_name_regex_map.get(cast_name)
+        : compile_character_name_search_regex(cast_name);
+      if (character_name_regex.test(raw_scene_text)) {
+        present_characters.add(cast_name);
+      }
+    }
+  }
+
+  return present_characters;
+}
+
+/**
+ * WHAT: Classifies and orders characters for a selected scene, placing new characters first
+ *       and marking previously defined characters with returning status for distinct styling.
+ * WHY:  Breaks large multi-scene casts into manageable per-scene rosters so directors can
+ *       immediately spot new voices to design/lock while distinguishing returning voices.
+ *
+ * @param {Readonly<Object>} voice_mapping_matrix
+ * @param {readonly Object[]} chapters_list
+ * @param {string|null} active_chapter_id
+ * @param {readonly Object[]} [active_script_segments]
+ * @returns {readonly Object[]} Ordered immutable classification descriptors.
+ */
+function classify_and_order_characters_for_scene(
+  voice_mapping_matrix,
+  chapters_list,
+  active_chapter_id,
+  active_script_segments = []
+) {
+  const all_cast_names = voice_mapping_matrix ? Object.keys(voice_mapping_matrix) : [];
+  if (all_cast_names.length === 0) {
+    return Object.freeze([]);
+  }
+
+  if (!Array.isArray(chapters_list) || chapters_list.length === 0 || !active_chapter_id || active_chapter_id === "all") {
+    return Object.freeze(
+      all_cast_names.map((character_name) =>
+        Object.freeze({
+          character_name,
+          appearance_status: "all",
+          first_seen_scene_number: null,
+          first_seen_scene_title: null
+        })
+      )
+    );
+  }
+
+  const active_scene_index = chapters_list.findIndex((chap) => chap.chapter_id === active_chapter_id);
+  if (active_scene_index === -1) {
+    return Object.freeze(
+      all_cast_names.map((character_name) =>
+        Object.freeze({
+          character_name,
+          appearance_status: "all",
+          first_seen_scene_number: null,
+          first_seen_scene_title: null
+        })
+      )
+    );
+  }
+
+  // WHAT: Precompile one regex per character name and reuse it across every scene.
+  // WHY:  Turns O(scenes * cast) RegExp compilations into O(cast) on every scene switch.
+  const precompiled_name_regex_map = new Map(
+    all_cast_names
+      .filter((character_name) => character_name !== "Narrator")
+      .map((character_name) => [character_name, compile_character_name_search_regex(character_name)])
+  );
+
+  // Track first-seen scene for every character across prior scenes (0 .. active_scene_index - 1)
+  const first_seen_map = new Map();
+  const already_seen_names_set = new Set();
+  for (let prior_index = 0; prior_index < active_scene_index; prior_index++) {
+    if (already_seen_names_set.size >= all_cast_names.length) {
+      break;
+    }
+    const prior_chapter = chapters_list[prior_index];
+    const prior_present = collect_characters_present_in_scene(
+      prior_chapter,
+      all_cast_names,
+      precompiled_name_regex_map,
+      already_seen_names_set
+    );
+    for (const character_name of prior_present) {
+      if (!first_seen_map.has(character_name)) {
+        already_seen_names_set.add(character_name);
+        first_seen_map.set(character_name, {
+          scene_number: prior_index + 1,
+          scene_title: prior_chapter.title || `Scene ${prior_index + 1}`
+        });
+      }
+    }
+  }
+
+  // Narrator is treated as previously defined after Scene 1
+  if (active_scene_index > 0 && voice_mapping_matrix["Narrator"] && !first_seen_map.has("Narrator")) {
+    const first_chapter = chapters_list[0];
+    first_seen_map.set("Narrator", {
+      scene_number: 1,
+      scene_title: (first_chapter && first_chapter.title) || "Scene 1"
+    });
+  }
+
+  // Build active scene object combining active_script_segments if provided
+  const active_chapter = chapters_list[active_scene_index];
+  const merged_active_chapter = {
+    ...active_chapter,
+    scriptSegments: (Array.isArray(active_script_segments) && active_script_segments.length > 0)
+      ? active_script_segments
+      : (active_chapter.scriptSegments || [])
+  };
+  const current_scene_present = collect_characters_present_in_scene(
+    merged_active_chapter,
+    all_cast_names,
+    precompiled_name_regex_map
+  );
+
+  const status_priority = {
+    new_in_scene: 0,
+    returning_in_scene: 1,
+    other_scene: 2
+  };
+
+  const classified_records = all_cast_names.map((character_name) => {
+    const prior_info = first_seen_map.get(character_name) || null;
+    const is_present_in_active_scene = current_scene_present.has(character_name);
+
+    let appearance_status = "other_scene";
+    if (is_present_in_active_scene) {
+      appearance_status = prior_info ? "returning_in_scene" : "new_in_scene";
+    }
+
+    return Object.freeze({
+      character_name,
+      appearance_status,
+      first_seen_scene_number: prior_info ? prior_info.scene_number : (is_present_in_active_scene ? active_scene_index + 1 : null),
+      first_seen_scene_title: prior_info ? prior_info.scene_title : (is_present_in_active_scene ? (active_chapter.title || `Scene ${active_scene_index + 1}`) : null)
+    });
+  });
+
+  const sorted_records = classified_records.toSorted(
+    (record_a, record_b) => status_priority[record_a.appearance_status] - status_priority[record_b.appearance_status]
+  );
+
+  return Object.freeze(sorted_records);
 }
 
 // Universal Module Definition
@@ -603,7 +833,9 @@ if (typeof module !== 'undefined' && module.exports) {
     assign_unique_character_timeline_color,
     get_calibration_script_by_option_key,
     format_general_metadata_field_to_string,
-    format_character_timbre_card_inner_html
+    format_character_timbre_card_inner_html,
+    collect_characters_present_in_scene,
+    classify_and_order_characters_for_scene
   };
 } else if (typeof window !== 'undefined') {
   window.VoiceMatrixPureHelpers = {
@@ -616,7 +848,9 @@ if (typeof module !== 'undefined' && module.exports) {
     assign_unique_character_timeline_color,
     get_calibration_script_by_option_key,
     format_general_metadata_field_to_string,
-    format_character_timbre_card_inner_html
+    format_character_timbre_card_inner_html,
+    collect_characters_present_in_scene,
+    classify_and_order_characters_for_scene
   };
 }
 

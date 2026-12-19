@@ -100,6 +100,355 @@ function format_inline_qwen_style_input_html(
 }
 
 /**
+ * WHAT: Resolves a speaker's voice mapping profile using exact -> case/punctuation -> longest partial/alias matching.
+ * WHY:  Mirrors services/audio_queue_service.js so cards and Prompt Inspector never show fallback blanks
+ *       when attribution uses slight casing differences or full/short character name variants, while
+ *       ensuring short names (e.g. "Ann" or "Nar") never shadow longer names ("Annette" or "Narrator").
+ *
+ * @param {Readonly<Record<string, any>>} voice_mapping
+ * @param {string} raw_speaker_name
+ * @returns {Readonly<Object>}
+ */
+function resolve_speaker_profile_from_mapping(voice_mapping, raw_speaker_name) {
+  const safe_voice_mapping = (voice_mapping && typeof voice_mapping === "object") ? voice_mapping : {};
+  const trimmed_speaker_name = String(raw_speaker_name || "").trim();
+  if (!trimmed_speaker_name) {
+    return {};
+  }
+  if (safe_voice_mapping[trimmed_speaker_name]) {
+    return safe_voice_mapping[trimmed_speaker_name];
+  }
+
+  const lowercase_target_speaker = trimmed_speaker_name.toLowerCase();
+  const normalized_target_speaker = lowercase_target_speaker.replace(/[^a-z0-9]+/g, " ").trim();
+  const available_voice_keys = Object.keys(safe_voice_mapping);
+
+  const exact_normalized_matched_key = available_voice_keys.find((candidate_voice_key) => {
+    const lowercase_candidate_key = candidate_voice_key.trim().toLowerCase();
+    const normalized_candidate_key = lowercase_candidate_key.replace(/[^a-z0-9]+/g, " ").trim();
+    return lowercase_candidate_key === lowercase_target_speaker || normalized_candidate_key === normalized_target_speaker;
+  });
+  if (exact_normalized_matched_key) {
+    return safe_voice_mapping[exact_normalized_matched_key];
+  }
+
+  // WHAT: Select the longest normalized key (length >= 3) matching as a substring.
+  // WHY:  Prevents short alias keys from shadowing more specific character names.
+  let longest_partial_matched_key = null;
+  let longest_partial_match_length = 0;
+  for (const candidate_voice_key of available_voice_keys) {
+    const normalized_candidate_key = candidate_voice_key.trim().toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+    if (
+      normalized_candidate_key.length >= 3 &&
+      (normalized_target_speaker.includes(normalized_candidate_key) || normalized_candidate_key.includes(normalized_target_speaker)) &&
+      normalized_candidate_key.length > longest_partial_match_length
+    ) {
+      longest_partial_matched_key = candidate_voice_key;
+      longest_partial_match_length = normalized_candidate_key.length;
+    }
+  }
+  return longest_partial_matched_key ? safe_voice_mapping[longest_partial_matched_key] : {};
+}
+
+/**
+ * WHAT: Purely compiles a live preview of the exact ComfyUI payload (engine, primary text,
+ *       secondary emotional/performance prompt, seed, anchor, and duration) for a screenplay card.
+ * WHY:  Powers the flippable back-of-card ComfyUI Prompt Inspector so directors can verify
+ *       what emotional cues and text are actually sent to ComfyUI for any line.
+ *
+ * @param {Readonly<Object>} segment_item
+ * @param {Readonly<Object>} [speaker_profile]
+ * @returns {Readonly<{
+ *   engine_label: string,
+ *   workflow_key: string,
+ *   primary_text: string,
+ *   secondary_prompt: string,
+ *   seed_value: string|number,
+ *   anchor_label: string,
+ *   estimated_seconds: number
+ * }>}
+ */
+function compile_card_comfyui_prompt_preview(segment_item, speaker_profile = {}) {
+  const seg = segment_item || {};
+  const profile = speaker_profile || {};
+  const override = seg.workflowOverride || {};
+  const render_block = seg.render || {};
+
+  const registry_module =
+    (typeof require === "function"
+      ? (() => { try { return require("../../../services/tts_engine_registry"); } catch (_) { return null; } })()
+      : null) ||
+    (typeof window !== "undefined" && window.TtsEngineRegistry ? window.TtsEngineRegistry : null);
+
+  let workflow_key = "auk_instruct_tts";
+  let engine_label = "AuK-01 Instruct-TTS";
+  if (registry_module && typeof registry_module.resolve_active_tts_engine_route === "function") {
+    const resolved_engine_route = registry_module.resolve_active_tts_engine_route(override, profile, render_block);
+    workflow_key = resolved_engine_route.id;
+    engine_label = resolved_engine_route.label;
+  } else {
+    const has_ref = Boolean(
+      override.referenceAudioPath ||
+      render_block.reference_audio ||
+      profile.anchorFilePath ||
+      profile.referenceAudioPath ||
+      (profile.voice && profile.voice.reference_audio)
+    );
+    workflow_key = has_ref ? "auk_voice_clone" : "auk_instruct_tts";
+    engine_label = has_ref ? "AuK-02 Voice Clone" : "AuK-01 Instruct-TTS";
+  }
+
+  const raw_text = String(seg.text || "");
+  const formatter_mod = typeof require === "function"
+    ? (() => { try { return require("../../../services/audio_prompt_formatter"); } catch (_) { return null; } })()
+    : null;
+  const paralinguistic_fn = (formatter_mod && formatter_mod.extract_and_translate_paralinguistic_cues) ||
+    (typeof extract_and_translate_paralinguistic_cues === "function" ? extract_and_translate_paralinguistic_cues : null) ||
+    (typeof window !== "undefined" && window.extract_and_translate_paralinguistic_cues) ||
+    null;
+
+  const para_result = paralinguistic_fn
+    ? paralinguistic_fn(raw_text)
+    : { sanitized_dialogue_text: raw_text.trim(), descriptive_performance_cues: [] };
+
+  const primary_text = para_result.sanitized_dialogue_text || raw_text.trim();
+
+  const raw_direction = (
+    render_block.instruction ||
+    seg.direction ||
+    (seg.delivery && seg.delivery.instruction) ||
+    (seg.qwen_style && seg.qwen_style.rich_emotion) ||
+    ""
+  ).trim();
+
+  const raw_director_note = (
+    seg.directorNoteFromHuman ||
+    seg.director_notes ||
+    seg.director_note ||
+    seg.notes ||
+    ""
+  ).trim();
+
+  const raw_intent = (seg.intent || raw_director_note || "").trim();
+
+  let secondary_prompt = "";
+  if (workflow_key === "drama3_voice_clone" || workflow_key === "drama3_tts") {
+    secondary_prompt = "(Drama 3 uses inline tags like [laughs] / [sighs] directly in primary text — no secondary prompt.)";
+  } else if (workflow_key === "auk_voice_clone" || workflow_key === "auk_clone") {
+    const two_pass_fn = (formatter_mod && formatter_mod.build_auk_two_pass_plan) ||
+      (typeof build_auk_two_pass_plan === "function" ? build_auk_two_pass_plan : null) ||
+      (typeof window !== "undefined" && window.build_auk_two_pass_plan) ||
+      null;
+
+    if (two_pass_fn) {
+      const is_narrator_seg = String(seg.type || "").toLowerCase() === "narrator" ||
+        String(seg.speaker || "").trim().toLowerCase() === "narrator";
+      const auk_plan = two_pass_fn({
+        raw_dialogue_text: raw_text,
+        sanitized_dialogue_text: primary_text,
+        emotion: seg.emotion || "neutral",
+        auk08_emotion: seg.auk08_emotion || "",
+        is_whisper: Boolean(seg.is_whisper),
+        is_narrator: is_narrator_seg,
+        direction: raw_direction,
+        director_note: raw_director_note,
+        max_chunk_seconds: 18.0
+      });
+
+      if (auk_plan.chunks && auk_plan.chunks.length > 1) {
+        engine_label = `🧬 AuK-02 Voice Clone (${auk_plan.chunks.length} chunks · ≤6s ref)`;
+      }
+
+      const pass1_line = `Pass 1 (Zero-Shot Clone): ${auk_plan.pass1_compiled_instruction}`;
+      const pass2_line = auk_plan.pass2_steps && auk_plan.pass2_steps.length > 0
+        ? `Pass 2 (Chained Edit): ${auk_plan.pass2_steps.map((step) => `${step.task} → "${step.primary}"`).join(" → ")}`
+        : "Pass 2: None (clean zero-shot clone; AuK-02 ignores secondary prompt)";
+      secondary_prompt = `${pass1_line}\n${pass2_line}`;
+    } else {
+      secondary_prompt = `Pass 1 (Zero-Shot Clone): Say the following with the same voice: "${primary_text}"\nPass 2: None (clean zero-shot clone; AuK-02 ignores secondary prompt)`;
+    }
+  } else {
+    const format_desc_fn = (formatter_mod && formatter_mod.format_natural_auk_voice_description) ||
+      (typeof format_natural_auk_voice_description === "function" ? format_natural_auk_voice_description : null) ||
+      (typeof window !== "undefined" && window.format_natural_auk_voice_description) ||
+      null;
+
+    const base_desc = override.designPrompt || profile.designPrompt || profile.voiceProfile || profile.traits || "A natural, clear, and warm speaking voice";
+    let compiled_desc = format_desc_fn ? format_desc_fn(base_desc) : String(base_desc);
+    if (raw_direction && raw_direction !== "default delivery" && raw_direction !== "calm delivery") {
+      compiled_desc += ` Direction: ${raw_direction}.`;
+    }
+    if (raw_director_note) {
+      compiled_desc += ` [Director: ${raw_director_note}].`;
+    }
+    if (para_result.descriptive_performance_cues && para_result.descriptive_performance_cues.length > 0) {
+      compiled_desc += ` Delivered ${para_result.descriptive_performance_cues.join(", ")}.`;
+    }
+    secondary_prompt = compiled_desc;
+  }
+
+  const auk_duration_fn = (formatter_mod && formatter_mod.estimate_auk_tts_seconds) ||
+    (typeof estimate_auk_tts_seconds === "function" ? estimate_auk_tts_seconds : null) ||
+    (typeof window !== "undefined" && window.estimate_auk_tts_seconds) ||
+    null;
+
+  const duration_fn = typeof compute_speech_duration_seconds === "function"
+    ? compute_speech_duration_seconds
+    : (typeof window !== "undefined" && window.compute_speech_duration_seconds) || null;
+
+  const estimated_seconds = (typeof render_block.gen_seconds === "number" && render_block.gen_seconds > 0)
+    ? render_block.gen_seconds
+    : (
+        (workflow_key.startsWith("auk") && auk_duration_fn)
+          ? auk_duration_fn(primary_text)
+          : (
+              duration_fn
+                ? duration_fn({ target_dialogue_text: primary_text, explicit_generation_seconds: render_block.gen_seconds })
+                : Math.max(0.9, Math.round(((primary_text.split(/\s+/).filter(Boolean).length / 2.05) + 0.35) * 10) / 10)
+            )
+      );
+
+  const seed_value = override.seed !== undefined && override.seed !== null && override.seed !== ""
+    ? override.seed
+    : (profile.seed || 12345);
+
+  const raw_anchor_path = override.referenceAudioPath || render_block.reference_audio || profile.anchorFilePath || profile.referenceAudioPath || "";
+  const anchor_label = raw_anchor_path ? String(raw_anchor_path).split(/[\\/]/).pop() : "None (Description Only)";
+
+  return Object.freeze({
+    engine_label,
+    workflow_key,
+    primary_text,
+    secondary_prompt,
+    seed_value,
+    anchor_label,
+    estimated_seconds
+  });
+}
+
+const VOCALIZATION_HINT_VERB_MAP = Object.freeze({
+  laughed: "[laughs]",
+  laugh: "[laughs]",
+  chuckled: "[chuckles]",
+  chuckle: "[chuckles]",
+  giggled: "[giggles]",
+  giggle: "[giggles]",
+  snorted: "[snorts]",
+  snort: "[snorts]",
+  sighed: "[sighs]",
+  sigh: "[sighs]",
+  gasped: "[gasps]",
+  gasp: "[gasps]",
+  groaned: "[groans]",
+  groan: "[groans]",
+  moaned: "[moans]",
+  moan: "[moans]",
+  sobbed: "[sobs]",
+  sob: "[sobs]",
+  "cried out": "[cries out]",
+  shouted: "[shouts]",
+  yelled: "[yells]",
+  screamed: "[screams]",
+  cursed: "[curses]",
+  coughed: "[coughs]"
+});
+
+const VOCALIZATION_HINT_REGEX = /\b(laughed|laugh|chuckled|chuckle|giggled|giggle|snorted|snort|sighed|sigh|gasped|gasp|groaned|groan|moaned|moan|sobbed|sob|cried out|shouted|yelled|screamed|cursed|coughed)\b/i;
+
+/**
+ * WHAT: Pure detector that checks whether a screenplay card contains a narrative vocalization
+ *       or missing inline paralinguistic cue that the editor might want to adjust.
+ * WHY:  Alerts the editor with a non-intrusive icon and popup explaining what could be changed
+ *       and why (e.g., "Yay laughed" in Narrator prose won't be performed by Yay unless split
+ *       or tagged).
+ *
+ * @param {Readonly<Object>} segment_item
+ * @returns {Readonly<{ kind: string, matched_verb: string, suggested_tag: string, excerpt: string, what: string, why: string }>|null}
+ */
+function detect_card_vocalization_hint(segment_item) {
+  if (!segment_item || typeof segment_item !== "object" || segment_item.vocalization_hint_dismissed) {
+    return null;
+  }
+
+  const segment_text = String(segment_item.text || "").trim();
+  const segment_type = String(segment_item.type || "").toLowerCase();
+  if (!segment_text) {
+    return null;
+  }
+
+  const already_has_inline_tag = /(?:\[|\*)[a-zA-Z\s]{2,30}(?:\]|\*)/.test(segment_text);
+
+  if (segment_type === "narrator") {
+    const match = VOCALIZATION_HINT_REGEX.exec(segment_text);
+    if (!match) return null;
+
+    const matched_verb = match[1].toLowerCase();
+    const suggested_tag = VOCALIZATION_HINT_VERB_MAP[matched_verb] || "[laughs]";
+    const snippet_start = Math.max(0, match.index - 24);
+    const snippet_end = Math.min(segment_text.length, match.index + matched_verb.length + 32);
+    const excerpt = (snippet_start > 0 ? "..." : "") + segment_text.slice(snippet_start, snippet_end).trim() + (snippet_end < segment_text.length ? "..." : "");
+
+    return Object.freeze({
+      kind: "narrator_vocalization",
+      matched_verb,
+      suggested_tag,
+      excerpt,
+      what: `Narrator prose describes a vocalization ("${matched_verb}").`,
+      why: `Because this is a Narrator block, the Narrator reads "${excerpt}" as prose and the character does not actually perform ${suggested_tag} in audio. If you want the character to voice it, split this card (✂️) right after that beat and add a short character card with ${suggested_tag}, or add ${suggested_tag} to the adjacent dialogue line.`
+    });
+  }
+
+  if (segment_type === "dialogue" && !already_has_inline_tag) {
+    const direction_context = [
+      segment_item.direction,
+      segment_item.directorNoteFromHuman,
+      segment_item.director_notes,
+      segment_item.qwen_style && segment_item.qwen_style.rich_emotion
+    ]
+      .filter(Boolean)
+      .join(" ");
+
+    const dir_match = VOCALIZATION_HINT_REGEX.exec(direction_context);
+    if (!dir_match) return null;
+
+    const matched_verb = dir_match[1].toLowerCase();
+    const suggested_tag = VOCALIZATION_HINT_VERB_MAP[matched_verb] || "[laughs]";
+
+    return Object.freeze({
+      kind: "dialogue_missing_tag",
+      matched_verb,
+      suggested_tag,
+      excerpt: segment_text.slice(0, 80),
+      what: `Add inline vocal cue ${suggested_tag} to this dialogue line.`,
+      why: `The acting direction mentions "${matched_verb}", but the spoken text has no inline tag. Inserting ${suggested_tag} lets AuK/Drama 3 perform the vocalization directly in the character's voice.`
+    });
+  }
+
+  return null;
+}
+
+/**
+ * WHAT: Computes an appropriate initial row count for a screenplay card textarea.
+ * WHY:  Long narrator or dialogue blocks should expand the card automatically so the
+ *       user can read the line without scrolling inside a cramped 2-row box.
+ *
+ * @param {string} raw_text_value - Segment text content.
+ * @returns {number} Row count clamped between 2 and 12.
+ */
+function compute_screenplay_textarea_rows(raw_text_value) {
+  const normalized_text = String(raw_text_value || "");
+  if (!normalized_text.trim()) {
+    return 2;
+  }
+  const logical_lines = normalized_text.split(/\r?\n/);
+  const estimated_wrapped_rows = logical_lines.reduce((total_rows, line_text) => {
+    const wrapped_count = Math.max(1, Math.ceil(line_text.length / 72));
+    return total_rows + wrapped_count;
+  }, 0);
+  return Math.max(2, Math.min(12, estimated_wrapped_rows));
+}
+
+/**
  * WHAT: Pure functional template compiler generating the entire inner HTML string of a screenplay card.
  * WHY:  Provides a 100% deterministic, side-effect-free transformation of segment state into HTML markup,
  *       enabling instantaneous card re-renders and comprehensive Jest snapshot/contract testing.
@@ -133,7 +482,10 @@ function format_screenplay_card_inner_html(template_context_configuration) {
     active_script_segment_item.audioVersions
   );
 
-  const character_mapping_details_for_active_speaker = voice_mapping_dictionary[active_script_segment_item.speaker] || {};
+  const character_mapping_details_for_active_speaker = resolve_speaker_profile_from_mapping(
+    voice_mapping_dictionary,
+    active_script_segment_item.speaker
+  );
 
   const active_qwen_style_configuration_object = active_script_segment_item.qwen_style || {
     age_range: character_mapping_details_for_active_speaker.age || "Adult",
@@ -193,6 +545,24 @@ function format_screenplay_card_inner_html(template_context_configuration) {
     ? `<span class="badge radius-3 p-1-4 text-10 cursor-pointer" onclick="toggle_segment_flag(${segment_index_counter})" title="Flagged for director review (Press F to toggle)" style="background: rgba(214,121,62,0.25); color: #ff9d66; border: 1px solid rgba(214,121,62,0.45);">🚩 Flagged</span>`
     : "";
 
+  const vocalization_hint = detect_card_vocalization_hint(active_script_segment_item);
+  const vocalization_hint_badge_html = vocalization_hint
+    ? `<button type="button" class="badge radius-3 p-1-4 text-10 cursor-pointer" onclick="open_vocalization_hint_popup(${segment_index_counter})" title="Edit Suggestion: ${escape_html_attribute_or_text(vocalization_hint.what)} (Click for details)" style="background: rgba(212, 159, 10, 0.16); color: #D49F0A; border: 1px solid rgba(212, 159, 10, 0.45);">Hint</button>`
+    : "";
+
+  const segment_visuals_record = active_script_segment_item.visuals;
+  const has_line_visual_override = Boolean(
+    segment_visuals_record &&
+    (String(segment_visuals_record.image_path || "").trim() ||
+     String(segment_visuals_record.visual_cue || "").trim() ||
+     String(segment_visuals_record.camera_note || "").trim())
+  );
+  // WHAT: Subtle status pip shown whenever a line overrides scene visuals.
+  // WHY:  Lets editors spot image or camera cuts while scrolling with Column 4 closed.
+  const visual_override_pip_html = has_line_visual_override
+    ? `<button type="button" class="badge radius-3 p-1-4 text-10 cursor-pointer" onclick="open_visuals_column_for_line(${segment_index_counter})" title="Line has visual override (click to open Visuals column)" style="background: rgba(191, 157, 171, 0.16); color: #BF9DAB; border: 1px solid rgba(191, 157, 171, 0.4);">Visual</button>`
+    : "";
+
   const card_type_badge_html = `<span class="card_type_badge ${is_tech_book ? 'd-none' : ''}" title="Segment category: dialogue, narrative exposition, or parenthetical direction">${escape_html_attribute_or_text(active_script_segment_item.type || "")}</span>`;
 
   // Format audio editing buttons if takes exist
@@ -236,8 +606,9 @@ function format_screenplay_card_inner_html(template_context_configuration) {
   }
 
   return `
+    <div class="screenplay_card_front_face">
     <div class="screenplay_card_meta_header">
-      <div class="d-flex align-items-center gap-8">
+      <div class="d-flex flex-wrap align-items-center gap-8">
         <span class="text-11 text-muted font-mono" title="Line Number">Line ${segment_index_counter}</span>
         <select class="speaker_select_pill" onchange="handle_card_speaker_modification_event(${segment_index_counter}, this.value)" title="Assign character voice to this line">
           ${character_select_options_html}
@@ -246,14 +617,19 @@ function format_screenplay_card_inner_html(template_context_configuration) {
           <svg viewBox="0 0 24 24" width="10" height="10"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/></svg>
           Focus
         </button>
-        <button class="focus_anchor_btn ${override_button_class}" title="Configure Qwen workflow overrides" onclick="open_cell_workflow_config_modal(${segment_index_counter}, false)">
+        <button class="focus_anchor_btn ${override_button_class}" title="Configure workflow overrides" onclick="open_cell_workflow_config_modal(${segment_index_counter}, false)">
           ${override_button_text}
         </button>
+        <button class="focus_anchor_btn" title="Flip card to inspect the exact ComfyUI emotional prompt & parameters" onclick="flip_screenplay_card(${segment_index_counter})">
+          🔄 Prompt
+        </button>
       </div>
-      <div class="d-flex align-items-center gap-6">
+      <div class="d-flex flex-wrap align-items-center gap-6">
         ${user_locked_badge_html}
         ${unmarked_badge_html}
         ${laya_badge_html}
+        ${vocalization_hint_badge_html}
+        ${visual_override_pip_html}
         ${flagged_badge_html}
         ${card_type_badge_html}
       </div>
@@ -261,7 +637,7 @@ function format_screenplay_card_inner_html(template_context_configuration) {
 
     ${attribution_diff_pill_html}
 
-    <textarea class="screenplay_text_input" onchange="handle_card_text_modification_event(${segment_index_counter}, this.value)" rows="2">${safe_textarea_segment_text}</textarea>
+    <textarea class="screenplay_text_input" onchange="handle_card_text_modification_event(${segment_index_counter}, this.value)" rows="${compute_screenplay_textarea_rows(active_script_segment_item.text)}">${safe_textarea_segment_text}</textarea>
 
     <div class="performance_direction_row">
       <div class="qwen_section_row">
@@ -309,6 +685,8 @@ function format_screenplay_card_inner_html(template_context_configuration) {
         </button>
       </div>
     </div>
+    </div>
+    <div class="screenplay_card_back_face d-none" id="screenplay_card_back_${segment_index_counter}"></div>
   `;
 }
 
@@ -319,6 +697,10 @@ if (typeof module !== "undefined" && module.exports) {
     format_speaker_dropdown_options_html,
     format_take_select_pill_html,
     format_inline_qwen_style_input_html,
+    compute_screenplay_textarea_rows,
+    detect_card_vocalization_hint,
+    resolve_speaker_profile_from_mapping,
+    compile_card_comfyui_prompt_preview,
     format_screenplay_card_inner_html
   };
 } else if (typeof window !== "undefined") {
@@ -327,6 +709,13 @@ if (typeof module !== "undefined" && module.exports) {
     format_speaker_dropdown_options_html,
     format_take_select_pill_html,
     format_inline_qwen_style_input_html,
+    compute_screenplay_textarea_rows,
+    detect_card_vocalization_hint,
+    resolve_speaker_profile_from_mapping,
+    compile_card_comfyui_prompt_preview,
     format_screenplay_card_inner_html
   };
+  // WHAT: Expose canonical HTML escaper globally so modals, Voice Matrix, and Visuals
+  //       share one deterministic escaping implementation with zero duplication.
+  window.escape_shared_html_value = escape_html_attribute_or_text;
 }

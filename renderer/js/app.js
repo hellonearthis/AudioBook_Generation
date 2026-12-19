@@ -328,9 +328,12 @@ async function refresh_existing_projects_grid_list() {
       // WHY: Opens chosen project state on double-click or click.
       project_card_element.onclick = () => load_audiobook_project_by_name(project_name_item);
 
+      const safe_project_name_text = (typeof window.escape_shared_html_value === "function")
+        ? window.escape_shared_html_value(project_name_item)
+        : String(project_name_item || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
       project_card_element.innerHTML = `
         <div>
-          <div class="card_project_title">${project_name_item}</div>
+          <div class="card_project_title">${safe_project_name_text}</div>
           <div class="card_project_timestamp">Audiobook Directory</div>
         </div>
         <div class="card_project_footer">
@@ -499,7 +502,6 @@ async function load_audiobook_project_by_name(project_name_string) {
   } catch (state_fetch_failure_exception) {
     console.error("Project state mapping failed.", state_fetch_failure_exception);
     alert(`Could not load project state: ${state_fetch_failure_exception.message}`);
-    try { require('fs').writeFileSync('./frontend_error.log', state_fetch_failure_exception.stack || state_fetch_failure_exception.toString()); } catch(filesystem_logging_error){}
   }
 }
 
@@ -748,8 +750,12 @@ async function trigger_smart_text_sanitize() {
     detected_manuscript_chapters_cache = window.audiobook_api.detect_manuscript_chapters(sanitized_text);
     const chapter_select = document.getElementById("raw_manuscript_chapter_selector");
     if (chapter_select && detected_manuscript_chapters_cache.length > 0) {
-      chapter_select.innerHTML = `<option value="all">📖 Full Manuscript (${detected_manuscript_chapters_cache.length} Chapters)</option>` +
-        detected_manuscript_chapters_cache.map((chap, idx) => `<option value="${idx}">${chap.title} (${chap.word_count} words)</option>`).join("");
+      const escape_chapter_label = (raw_label) =>
+        (typeof window.escape_shared_html_value === "function")
+          ? window.escape_shared_html_value(raw_label)
+          : String(raw_label || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+      chapter_select.innerHTML = `<option value="all">Full Manuscript (${detected_manuscript_chapters_cache.length} Chapters)</option>` +
+        detected_manuscript_chapters_cache.map((chap, idx) => `<option value="${idx}">${escape_chapter_label(chap.title)} (${chap.word_count} words)</option>`).join("");
     }
   }
 

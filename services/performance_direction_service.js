@@ -31,59 +31,70 @@ const ACOUSTIC_DISTANCE_LEVELS = {
  * @param {Readonly<Object>} raw_parameters 
  * @returns {Readonly<Object>} Standardized performance direction record.
  */
+const TRAILING_DASH_PATTERN = /(?:--|—|–)\s*$/;
+const TRAILING_ELLIPSIS_PATTERN = /(?:\.\.\.|…)\s*$/;
+
 function create_dialogue_performance_direction(raw_parameters = {}) {
-  const speaking_character = (raw_parameters.speakingCharacterIdentifier || raw_parameters.speaker || "narrator").trim();
-  const addressee_character = raw_parameters.addresseeCharacterIdentifier || raw_parameters.addressee || null;
-  const distance = raw_parameters.distanceBetweenSpeakerAndListener || raw_parameters.distance || ACOUSTIC_DISTANCE_LEVELS.CONVERSATIONAL;
+  const safe_params = raw_parameters && typeof raw_parameters === "object" ? raw_parameters : {};
+  const speaking_character = String(safe_params.speakingCharacterIdentifier || safe_params.speaker || "narrator").trim();
+  const addressee_character = safe_params.addresseeCharacterIdentifier || safe_params.addressee || null;
+  const distance = safe_params.distanceBetweenSpeakerAndListener || safe_params.distance || ACOUSTIC_DISTANCE_LEVELS.CONVERSATIONAL;
+
+  const clamp_band = (value, fallback) => {
+    if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+    return Math.max(1, Math.min(5, Math.round(value)));
+  };
 
   // Handle displayed (surface) emotion
-  const raw_displayed = raw_parameters.displayedEmotion || {};
-  const displayed_emotion_name = (raw_displayed.emotion || raw_parameters.emotion || "neutral").trim().toLowerCase();
-  const displayed_band = typeof raw_displayed.intensityBand === "number"
-    ? raw_displayed.intensityBand
-    : map_intensity_value_to_band_number(raw_parameters.intensity ?? 0.2);
+  const raw_displayed = safe_params.displayedEmotion && typeof safe_params.displayedEmotion === "object" ? safe_params.displayedEmotion : {};
+  const displayed_emotion_name = String(raw_displayed.emotion || safe_params.emotion || "neutral").trim().toLowerCase();
+  const displayed_band = typeof raw_displayed.intensityBand === "number" && Number.isFinite(raw_displayed.intensityBand)
+    ? clamp_band(raw_displayed.intensityBand, 1)
+    : map_intensity_value_to_band_number(Number.isFinite(safe_params.intensity) ? safe_params.intensity : 0.2);
 
   // Handle felt (underlying) emotion
-  const raw_felt = raw_parameters.feltEmotion || {};
-  const felt_emotion_name = (raw_felt.emotion || displayed_emotion_name).trim().toLowerCase();
-  const felt_band = typeof raw_felt.intensityBand === "number"
-    ? raw_felt.intensityBand
-    : (typeof raw_parameters.felt_intensity === "number" ? map_intensity_value_to_band_number(raw_parameters.felt_intensity) : displayed_band);
+  const raw_felt = safe_params.feltEmotion && typeof safe_params.feltEmotion === "object" ? safe_params.feltEmotion : {};
+  const felt_emotion_name = String(raw_felt.emotion || displayed_emotion_name).trim().toLowerCase();
+  const felt_band = typeof raw_felt.intensityBand === "number" && Number.isFinite(raw_felt.intensityBand)
+    ? clamp_band(raw_felt.intensityBand, displayed_band)
+    : (typeof safe_params.felt_intensity === "number" && Number.isFinite(safe_params.felt_intensity)
+      ? map_intensity_value_to_band_number(safe_params.felt_intensity)
+      : displayed_band);
 
-  const expression_mode = raw_parameters.expressionMode || raw_parameters.expression || "balanced";
+  const expression_mode = safe_params.expressionMode || safe_params.expression || "balanced";
 
-  const physical_state_tags = Array.isArray(raw_parameters.physicalStateTags)
-    ? [...raw_parameters.physicalStateTags]
-    : (Array.isArray(raw_parameters.physical_state) ? [...raw_parameters.physical_state] : []);
+  const physical_state_tags = Array.isArray(safe_params.physicalStateTags)
+    ? [...safe_params.physicalStateTags]
+    : (Array.isArray(safe_params.physical_state) ? [...safe_params.physical_state] : []);
 
-  const emphasized_words_in_line = Array.isArray(raw_parameters.emphasizedWordsInLine)
-    ? [...raw_parameters.emphasizedWordsInLine]
-    : (Array.isArray(raw_parameters.emphasis) ? [...raw_parameters.emphasis] : []);
+  const emphasized_words_in_line = Array.isArray(safe_params.emphasizedWordsInLine)
+    ? [...safe_params.emphasizedWordsInLine]
+    : (Array.isArray(safe_params.emphasis) ? [...safe_params.emphasis] : []);
 
-  return {
+  return Object.freeze({
     speakingCharacterIdentifier: speaking_character,
-    addresseeCharacterIdentifier: addressee_character ? addressee_character.trim() : null,
+    addresseeCharacterIdentifier: typeof addressee_character === "string" ? addressee_character.trim() : null,
     distanceBetweenSpeakerAndListener: distance,
-    displayedEmotion: {
+    displayedEmotion: Object.freeze({
       emotion: displayed_emotion_name,
       intensityBand: displayed_band
-    },
-    feltEmotion: {
+    }),
+    feltEmotion: Object.freeze({
       emotion: felt_emotion_name,
       intensityBand: felt_band
-    },
+    }),
     expressionMode: expression_mode,
     physicalStateTags: Object.freeze(physical_state_tags),
     emphasizedWordsInLine: Object.freeze(emphasized_words_in_line),
-    secondsOfSilenceBeforeLine: typeof raw_parameters.secondsOfSilenceBeforeLine === "number"
-      ? raw_parameters.secondsOfSilenceBeforeLine
+    secondsOfSilenceBeforeLine: typeof safe_params.secondsOfSilenceBeforeLine === "number" && Number.isFinite(safe_params.secondsOfSilenceBeforeLine)
+      ? safe_params.secondsOfSilenceBeforeLine
       : null,
-    secondsOfSilenceAfterLine: typeof raw_parameters.secondsOfSilenceAfterLine === "number"
-      ? raw_parameters.secondsOfSilenceAfterLine
+    secondsOfSilenceAfterLine: typeof safe_params.secondsOfSilenceAfterLine === "number" && Number.isFinite(safe_params.secondsOfSilenceAfterLine)
+      ? safe_params.secondsOfSilenceAfterLine
       : null,
-    lineIsInterruptedByNextSpeaker: Boolean(raw_parameters.lineIsInterruptedByNextSpeaker || raw_parameters.is_interrupted),
-    directorNoteFromHuman: raw_parameters.directorNoteFromHuman || raw_parameters.director_note || null
-  };
+    lineIsInterruptedByNextSpeaker: Boolean(safe_params.lineIsInterruptedByNextSpeaker || safe_params.is_interrupted),
+    directorNoteFromHuman: safe_params.directorNoteFromHuman || safe_params.director_note || null
+  });
 }
 
 /**
@@ -184,6 +195,7 @@ function compile_advanced_auk_performance_instruction(performance_record, dialog
  * @returns {number} Multiplier between (1.0 - jitter_ratio) and (1.0 + jitter_ratio).
  */
 function compute_deterministic_timing_jitter(seed_key, jitter_ratio = 0.12) {
+  const safe_ratio = Number.isFinite(jitter_ratio) ? Math.max(0.0, Math.min(1.0, jitter_ratio)) : 0.12;
   const seed_string = String(seed_key || "default_seed");
   let hash_accum = 0;
   for (let idx = 0; idx < seed_string.length; idx++) {
@@ -192,48 +204,40 @@ function compute_deterministic_timing_jitter(seed_key, jitter_ratio = 0.12) {
   }
   // Map hash to 0.0 .. 1.0
   const normalized_hash = Math.abs(hash_accum % 1000) / 1000.0;
-  // Map to (-jitter_ratio .. +jitter_ratio)
-  const jitter_delta = (normalized_hash * 2.0 - 1.0) * jitter_ratio;
+  // Map to (-safe_ratio .. +safe_ratio)
+  const jitter_delta = (normalized_hash * 2.0 - 1.0) * safe_ratio;
   return Number((1.0 + jitter_delta).toFixed(3));
 }
 
-/**
- * WHAT: Analyzes dialogue context to automatically derive dramatic pauses and timing.
- * WHY: Distinguishes true cross-speaker interruptions (which cut in with zero or overlap gap)
- *      from self-interrupted trailing thoughts (which leave a lingering silence).
- *      Applies reproducible timing jitter and scene tempo scaling.
- * 
- * @param {Readonly<Object>} current_segment 
- * @param {Readonly<Object>|null} preceding_segment 
- * @param {Readonly<{ scene_tempo?: "fast" | "normal" | "slow", enable_jitter?: boolean }>} [options]
- * @returns {{ readonly seconds_before: number, readonly seconds_after: number, readonly is_interrupted: boolean, readonly is_cross_speaker_interruption: boolean, readonly overlap_seconds: number }}
- */
 function derive_dramatic_pause_timing(current_segment, preceding_segment, options = {}) {
-  const current_text = (current_segment.text || current_segment.content || "").trim();
-  const preceding_text = preceding_segment ? (preceding_segment.text || preceding_segment.content || "").trim() : "";
+  const safe_current = current_segment && typeof current_segment === "object" ? current_segment : {};
+  const safe_options = options && typeof options === "object" ? options : {};
+  const current_text = String(safe_current.text || safe_current.content || "").trim();
+  const preceding_text = preceding_segment && typeof preceding_segment === "object"
+    ? String(preceding_segment.text || preceding_segment.content || "").trim()
+    : "";
 
-  const scene_tempo = options.scene_tempo || current_segment.scene_tempo || "normal";
+  const scene_tempo = safe_options.scene_tempo || safe_current.scene_tempo || "normal";
   const tempo_multiplier = scene_tempo === "fast" ? 0.75 : (scene_tempo === "slow" ? 1.25 : 1.0);
-  const jitter_factor = options.enable_jitter !== false
-    ? compute_deterministic_timing_jitter(current_segment.line_id || current_segment.id || current_text)
+  const jitter_factor = safe_options.enable_jitter !== false
+    ? compute_deterministic_timing_jitter(safe_current.line_id || safe_current.id || current_text)
     : 1.0;
 
-  // Regex handles plain --, en-dash –, em-dash —, and ellipsis ... or …
-  const dash_pattern = /(?:--|—|–)\s*$/;
-  const ellipsis_pattern = /(?:\.\.\.|…)\s*$/;
+  const preceding_has_dash = TRAILING_DASH_PATTERN.test(preceding_text);
+  const current_has_dash = TRAILING_DASH_PATTERN.test(current_text);
+  const dash_pattern = TRAILING_DASH_PATTERN;
+  const ellipsis_pattern = TRAILING_ELLIPSIS_PATTERN;
 
-  const preceding_has_dash = dash_pattern.test(preceding_text);
-  const current_has_dash = dash_pattern.test(current_text);
-
-  const prev_speaker = preceding_segment ? (preceding_segment.speaker || preceding_segment.character || "").trim().toLowerCase() : "";
-  const curr_speaker = (current_segment.speaker || current_segment.character || "").trim().toLowerCase();
+  const prev_is_narrator = preceding_segment && preceding_segment.type === "narrator";
+  const prev_speaker = !prev_is_narrator && preceding_segment
+    ? String(preceding_segment.speaker || preceding_segment.character || "").trim().toLowerCase()
+    : "";
+  const curr_speaker = String(safe_current.speaker || safe_current.character || "").trim().toLowerCase();
   const is_speaker_switch = Boolean(prev_speaker && curr_speaker && prev_speaker !== curr_speaker);
 
-  // WHAT: Distinguish Cross-Speaker Interruption from Self-Interruption / Trailing Thought
-  // WHY: If Marcus is cut off by Elena, Elena cuts in immediately (overlap).
-  //      If Marcus trails off on his own dash, he leaves an awkward hesitation beat.
+  // WHAT: Distinguish Cross-Speaker Interruption from Self-Interruption / Trailing Thought (excluding narrator lines)
   const is_cross_speaker_interruption = preceding_has_dash && is_speaker_switch;
-  const is_self_interruption = preceding_has_dash && !is_speaker_switch;
+  const is_self_interruption = preceding_has_dash && Boolean(prev_speaker && curr_speaker && prev_speaker === curr_speaker);
 
   let base_seconds_before = 0.45;
   let base_seconds_after = 0.45;

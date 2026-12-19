@@ -15,6 +15,12 @@
 //       open specification. No code from external proprietary or GPL software.
 
 const crypto = require("crypto");
+const fs = require("fs");
+const path = require("path");
+const { count_words_in_text } = require("./chapter_service");
+const { write_file_atomically } = require("./atomic_file_service");
+
+const ALLOWED_FOUNTAIN_EXTENSIONS = new Set([".fountain", ".spmd", ".txt"]);
 
 // -------------------------------------------------------------------------
 // CONSTANTS & REGEX DEFINITIONS (FOUNTAIN SPEC 1.1)
@@ -68,13 +74,13 @@ function compute_deterministic_segment_hash({
   spoken_text = "",
   assigned_voice_id = "default",
   post_process_profile = "standard"
-}) {
+} = {}) {
   const normalized_payload_string = [
-    (speaker_name || "Narrator").trim().toLowerCase(),
-    (delivery_direction || "").trim().toLowerCase(),
-    (spoken_text || "").trim(),
-    (assigned_voice_id || "default").trim(),
-    (post_process_profile || "standard").trim()
+    String(speaker_name || "Narrator").trim().toLowerCase(),
+    String(delivery_direction || "").trim().toLowerCase(),
+    String(spoken_text || "").trim(),
+    String(assigned_voice_id || "default").trim(),
+    String(post_process_profile || "standard").trim()
   ].join("||");
 
   return crypto
@@ -82,6 +88,18 @@ function compute_deterministic_segment_hash({
     .update(normalized_payload_string, "utf8")
     .digest("hex")
     .substring(0, 16);
+}
+
+// WHAT: Shared hash helper used identically by Fountain serializer and revision diff planner.
+// WHY:  Prevents cache-hash drift between exported .fountain files and incremental diff runs.
+function build_segment_revision_hash(segment_record = {}) {
+  return compute_deterministic_segment_hash({
+    speaker_name: segment_record.speaker,
+    delivery_direction: segment_record.direction,
+    spoken_text: segment_record.text,
+    assigned_voice_id: segment_record.voice_id || segment_record.voice_model_id || "default",
+    post_process_profile: segment_record.post_process_profile || "standard"
+  });
 }
 
 // -------------------------------------------------------------------------
@@ -116,16 +134,18 @@ function serialize_segments_to_fountain(script_segments_list = [], options = {})
     const current_segment = safe_segments_list[segment_index];
     if (!current_segment) continue;
 
-    const segment_type = (current_segment.type || "narrator").toLowerCase();
-    const segment_speaker = current_segment.speaker || (segment_type === "dialogue" ? "Character" : "Narrator");
-    const segment_text = (current_segment.text || "").trim();
-    const segment_direction = (current_segment.direction || "").trim();
+    const segment_type = String(current_segment.type || "narrator").toLowerCase();
+    const segment_speaker = String(current_segment.speaker || (segment_type === "dialogue" ? "Character" : "Narrator"));
+    const segment_text = String(current_segment.text || "").trim();
+    const segment_direction = String(current_segment.direction || "").trim();
     const segment_line_id = current_segment.id || current_segment.line_id || `line_${segment_index + 1}`;
-    const segment_hash = current_segment.hash || compute_deterministic_segment_hash({
-      speaker_name: segment_speaker,
-      delivery_direction: segment_direction,
-      spoken_text: segment_text,
-      assigned_voice_id: current_segment.voice_id || current_segment.voice_model_id || "default"
+    const segment_hash = current_segment.hash || build_segment_revision_hash({
+      speaker: segment_speaker,
+      direction: segment_direction,
+      text: segment_text,
+      voice_id: current_segment.voice_id,
+      voice_model_id: current_segment.voice_model_id,
+      post_process_profile: current_segment.post_process_profile
     });
 
     // Handle structural section markers (Chapter / Part headers)
@@ -162,7 +182,7 @@ function serialize_segments_to_fountain(script_segments_list = [], options = {})
       id: segment_line_id,
       hash: segment_hash
     };
-    if (typeof current_segment.confidence === "number") {
+    if (typeof current_segment.confidence === "number" && Number.isFinite(current_segment.confidence)) {
       line_metadata_object.conf = Math.round(current_segment.confidence * 100) / 100;
     }
     if (current_segment.acoustic_cues) {
@@ -222,7 +242,7 @@ function parse_fountain_to_segments(fountain_text_content = "", parsing_options 
     };
   }
 
-  const raw_lines = fountain_text_content.replace(/\r\n/g, "\n").split("\n");
+  const raw_lines = fountain_text_content.replace(/\r\n?/g, "\n").split("\n");
   const extracted_script_segments = [];
   const extracted_title_metadata = {};
 
@@ -302,6 +322,9 @@ function parse_fountain_to_segments(fountain_text_content = "", parsing_options 
 
     // 3. Blank line: resets dialogue sequence state
     if (trimmed_line === "") {
+      pending_character_speaker_name = null;
+      pending_parenthetical_direction = null;
+      pending_boneyard_metadata = null;
       line_index_counter++;
       continue;
     }
@@ -310,6 +333,9 @@ function parse_fountain_to_segments(fountain_text_content = "", parsing_options 
     const section_match = FOUNTAIN_SECTION_REGEX.exec(trimmed_line);
     if (section_match) {
       current_active_chapter_title = section_match[2].trim();
+      pending_character_speaker_name = null;
+      pending_parenthetical_direction = null;
+      pending_boneyard_metadata = null;
       line_index_counter++;
       continue;
     }
@@ -318,6 +344,7 @@ function parse_fountain_to_segments(fountain_text_content = "", parsing_options 
     const synopsis_match = FOUNTAIN_SYNOPSIS_REGEX.exec(trimmed_line);
     if (synopsis_match) {
       current_active_scene_synopsis = synopsis_match[1].trim();
+      pending_boneyard_metadata = null;
       line_index_counter++;
       continue;
     }
@@ -331,16 +358,19 @@ function parse_fountain_to_segments(fountain_text_content = "", parsing_options 
         : trimmed_line.trim();
       current_active_scene_synopsis = null;
       current_active_relationship_snapshot = null;
+      pending_character_speaker_name = null;
+      pending_parenthetical_direction = null;
+      pending_boneyard_metadata = null;
       line_index_counter++;
       continue;
     }
 
     // 7. Character Cue (@NAME or UPPERCASE with lookahead)
     const forced_character_match = FOUNTAIN_FORCED_CHARACTER_REGEX.exec(trimmed_line);
-    const is_all_uppercase_cue = /^[A-Z0-9_\-.' ]+(\s*\(.*\))?$/.test(trimmed_line) &&
-      trimmed_line.length < 50 &&
+    const is_all_uppercase_cue = trimmed_line.length < 50 &&
       !trimmed_line.endsWith(".") &&
-      !is_standard_scene;
+      !is_standard_scene &&
+      /^[A-Z0-9_\-.' ]+(\s*\(.*\))?$/.test(trimmed_line);
 
     if (forced_character_match || is_all_uppercase_cue) {
       const raw_character_name = forced_character_match
@@ -367,10 +397,28 @@ function parse_fountain_to_segments(fountain_text_content = "", parsing_options 
         const dialogue_line = raw_lines[line_index_counter].trim();
         if (dialogue_line === "") break;
 
-        // Check for line-level boneyard metadata
+        if (inside_multi_line_boneyard) {
+          if (FOUNTAIN_BONEYARD_END_REGEX.test(dialogue_line)) {
+            inside_multi_line_boneyard = false;
+            accumulated_boneyard_text += " " + dialogue_line.replace(/\*\//g, "").trim();
+            parse_boneyard_payload(accumulated_boneyard_text);
+            accumulated_boneyard_text = "";
+          } else {
+            accumulated_boneyard_text += " " + dialogue_line;
+          }
+          line_index_counter++;
+          continue;
+        }
+
+        // Check for line-level or multi-line boneyard metadata
         if (FOUNTAIN_BONEYARD_START_REGEX.test(dialogue_line)) {
-          const comment_content = dialogue_line.replace(/^\/\*|\*\/$/g, "").trim();
-          parse_boneyard_payload(comment_content);
+          if (FOUNTAIN_BONEYARD_END_REGEX.test(dialogue_line)) {
+            const comment_content = dialogue_line.replace(/^\/\*|\*\/$/g, "").trim();
+            parse_boneyard_payload(comment_content);
+          } else {
+            inside_multi_line_boneyard = true;
+            accumulated_boneyard_text = dialogue_line.replace(/^\/\*/, "").trim();
+          }
           line_index_counter++;
           continue;
         }
@@ -394,7 +442,9 @@ function parse_fountain_to_segments(fountain_text_content = "", parsing_options 
 
         if (pending_boneyard_metadata) {
           if (pending_boneyard_metadata.hash) dialogue_segment.hash = pending_boneyard_metadata.hash;
-          if (typeof pending_boneyard_metadata.conf === "number") dialogue_segment.confidence = pending_boneyard_metadata.conf;
+          if (typeof pending_boneyard_metadata.conf === "number" && Number.isFinite(pending_boneyard_metadata.conf)) {
+            dialogue_segment.confidence = pending_boneyard_metadata.conf;
+          }
           if (pending_boneyard_metadata.acoustic) dialogue_segment.acoustic_cues = pending_boneyard_metadata.acoustic;
           if (pending_boneyard_metadata.audio) dialogue_segment.audioPath = pending_boneyard_metadata.audio;
         }
@@ -404,10 +454,32 @@ function parse_fountain_to_segments(fountain_text_content = "", parsing_options 
         }
 
         extracted_script_segments.push(dialogue_segment);
-        pending_character_speaker_name = null;
-        pending_parenthetical_direction = null;
-        pending_boneyard_metadata = null;
+      } else {
+        // WHAT: Preserve standalone all-caps lines (e.g. "GAME OVER") as narrator segments.
+        // WHY:  Prevents silent dropping and stops pending_* metadata from leaking onto later lines.
+        const standalone_narrator_segment = {
+          id: (pending_boneyard_metadata && pending_boneyard_metadata.id) || `seg_${extracted_script_segments.length + 1}`,
+          type: "narrator",
+          speaker: "Narrator",
+          text: trimmed_line,
+          direction: "calm, steady narration",
+          scene_heading: current_active_scene_heading,
+          chapter_title: current_active_chapter_title,
+          scene_synopsis: current_active_scene_synopsis
+        };
+        if (pending_boneyard_metadata) {
+          if (pending_boneyard_metadata.hash) standalone_narrator_segment.hash = pending_boneyard_metadata.hash;
+          if (typeof pending_boneyard_metadata.conf === "number" && Number.isFinite(pending_boneyard_metadata.conf)) {
+            standalone_narrator_segment.confidence = pending_boneyard_metadata.conf;
+          }
+          if (pending_boneyard_metadata.acoustic) standalone_narrator_segment.acoustic_cues = pending_boneyard_metadata.acoustic;
+          if (pending_boneyard_metadata.audio) standalone_narrator_segment.audioPath = pending_boneyard_metadata.audio;
+        }
+        extracted_script_segments.push(standalone_narrator_segment);
       }
+      pending_character_speaker_name = null;
+      pending_parenthetical_direction = null;
+      pending_boneyard_metadata = null;
       continue;
     }
 
@@ -419,9 +491,27 @@ function parse_fountain_to_segments(fountain_text_content = "", parsing_options 
       const next_narrative_line = raw_lines[line_index_counter].trim();
       if (next_narrative_line === "") break;
 
+      if (inside_multi_line_boneyard) {
+        if (FOUNTAIN_BONEYARD_END_REGEX.test(next_narrative_line)) {
+          inside_multi_line_boneyard = false;
+          accumulated_boneyard_text += " " + next_narrative_line.replace(/\*\//g, "").trim();
+          parse_boneyard_payload(accumulated_boneyard_text);
+          accumulated_boneyard_text = "";
+        } else {
+          accumulated_boneyard_text += " " + next_narrative_line;
+        }
+        line_index_counter++;
+        continue;
+      }
+
       if (FOUNTAIN_BONEYARD_START_REGEX.test(next_narrative_line)) {
-        const comment_content = next_narrative_line.replace(/^\/\*|\*\/$/g, "").trim();
-        parse_boneyard_payload(comment_content);
+        if (FOUNTAIN_BONEYARD_END_REGEX.test(next_narrative_line)) {
+          const comment_content = next_narrative_line.replace(/^\/\*|\*\/$/g, "").trim();
+          parse_boneyard_payload(comment_content);
+        } else {
+          inside_multi_line_boneyard = true;
+          accumulated_boneyard_text = next_narrative_line.replace(/^\/\*/, "").trim();
+        }
         line_index_counter++;
         continue;
       }
@@ -454,6 +544,10 @@ function parse_fountain_to_segments(fountain_text_content = "", parsing_options 
 
     if (pending_boneyard_metadata) {
       if (pending_boneyard_metadata.hash) narrator_segment.hash = pending_boneyard_metadata.hash;
+      if (typeof pending_boneyard_metadata.conf === "number" && Number.isFinite(pending_boneyard_metadata.conf)) {
+        narrator_segment.confidence = pending_boneyard_metadata.conf;
+      }
+      if (pending_boneyard_metadata.acoustic) narrator_segment.acoustic_cues = pending_boneyard_metadata.acoustic;
       if (pending_boneyard_metadata.audio) narrator_segment.audioPath = pending_boneyard_metadata.audio;
     }
 
@@ -528,20 +622,21 @@ function compute_script_analytics(script_segments_list = [], voice_mapping = {})
 
       let character_stat = character_statistics_map.get(speaker_name);
       if (!character_stat) {
+        const has_own_voice_entry = Boolean(voice_mapping && Object.hasOwn(voice_mapping, speaker_name) && voice_mapping[speaker_name]);
         character_stat = {
           speaker: speaker_name,
           line_count: 0,
           word_count: 0,
           confidence_scores_list: [],
-          has_assigned_voice: Boolean(voice_mapping[speaker_name]),
-          assigned_voice_id: voice_mapping[speaker_name] || null
+          has_assigned_voice: has_own_voice_entry,
+          assigned_voice_id: has_own_voice_entry ? voice_mapping[speaker_name] : null
         };
         character_statistics_map.set(speaker_name, character_stat);
       }
 
       character_stat.line_count++;
       character_stat.word_count += word_count;
-      if (typeof segment.confidence === "number") {
+      if (typeof segment.confidence === "number" && Number.isFinite(segment.confidence)) {
         character_stat.confidence_scores_list.push(segment.confidence);
       }
     } else {
@@ -684,7 +779,7 @@ function generate_scene_outline_cards(script_segments_list = []) {
 
     // Tally metrics for this scene
     current_card.end_segment_id = segment.id;
-    const words_in_segment = (segment.text || "").trim().split(/\s+/).filter(Boolean).length;
+    const words_in_segment = count_words_in_text(segment.text || "");
     current_card.word_count += words_in_segment;
 
     if ((segment.type || "").toLowerCase() === "dialogue") {
@@ -710,7 +805,10 @@ function generate_scene_outline_cards(script_segments_list = []) {
   function finalize_card_metrics(card_object) {
     card_object.characters_present = Array.from(card_object.characters_present_set);
     delete card_object.characters_present_set;
-    const scene_audio_seconds = Math.round((card_object.word_count / ESTIMATED_WORDS_PER_MINUTE) * 60 + (card_object.dialogue_lines_count * 0.45));
+    const scene_audio_seconds = Math.round(
+      (card_object.word_count / ESTIMATED_WORDS_PER_MINUTE) * 60 +
+      (card_object.dialogue_lines_count * ESTIMATED_PAUSE_SECONDS_PER_SPEAKER_SWITCH)
+    );
     card_object.estimated_runtime_seconds = scene_audio_seconds;
     card_object.estimated_runtime_formatted = format_seconds_to_human_time(scene_audio_seconds);
   }
@@ -744,45 +842,37 @@ function compute_revision_diff_and_cache_plan(previous_segments_list = [], curre
     if (!current_segment) continue;
 
     const segment_id = current_segment.id || `seg_${current_index + 1}`;
-    const calculated_hash = compute_deterministic_segment_hash({
-      speaker_name: current_segment.speaker,
-      delivery_direction: current_segment.direction,
-      spoken_text: current_segment.text,
-      assigned_voice_id: current_segment.voice_id || "default"
-    });
-
-    current_segment.hash = calculated_hash;
+    const calculated_hash = build_segment_revision_hash(current_segment);
+    const cloned_current_segment = { ...current_segment, hash: calculated_hash };
 
     const matched_previous_segment = previous_segments_map.get(segment_id);
-    const has_cached_audio_file = Boolean(audio_cache_index[calculated_hash] || current_segment.audioPath);
+    const cached_audio_entry = (audio_cache_index && Object.hasOwn(audio_cache_index, calculated_hash))
+      ? audio_cache_index[calculated_hash]
+      : null;
+    const has_cached_audio_file = Boolean(cached_audio_entry || cloned_current_segment.audioPath);
 
     if (!matched_previous_segment) {
       // Completely new segment added to script
       new_segments_list.push({
         segment_id,
         reason: "NEW_SEGMENT_ADDED",
-        segment: current_segment
+        segment: cloned_current_segment
       });
-      dirty_rerender_segments_list.push(current_segment);
+      dirty_rerender_segments_list.push(cloned_current_segment);
     } else {
-      const previous_hash = matched_previous_segment.hash || compute_deterministic_segment_hash({
-        speaker_name: matched_previous_segment.speaker,
-        delivery_direction: matched_previous_segment.direction,
-        spoken_text: matched_previous_segment.text,
-        assigned_voice_id: matched_previous_segment.voice_id || "default"
-      });
+      const previous_hash = matched_previous_segment.hash || build_segment_revision_hash(matched_previous_segment);
 
       if (previous_hash === calculated_hash && has_cached_audio_file) {
         // Line is identical and audio artifact is already cached
         reusable_segments_list.push({
           segment_id,
           cached_hash: calculated_hash,
-          audio_path: audio_cache_index[calculated_hash] || current_segment.audioPath,
-          segment: current_segment
+          audio_path: cached_audio_entry || cloned_current_segment.audioPath,
+          segment: cloned_current_segment
         });
       } else {
         // Content, speaker, or direction changed
-        dirty_rerender_segments_list.push(current_segment);
+        dirty_rerender_segments_list.push(cloned_current_segment);
       }
     }
   }
@@ -834,8 +924,21 @@ function register_fountain_handlers(ipcMain, getMainWindow) {
     // Graceful fallback for non-Electron test runs
   }
 
-  ipcMain.handle("fountain:export-script", async (event, request_payload = {}) => {
-    const { script_segments, options = {}, file_path, save_dialog } = request_payload;
+  function validate_fountain_file_path(raw_file_path) {
+    if (typeof raw_file_path !== "string" || raw_file_path.trim().length === 0 || raw_file_path.includes("\0")) {
+      return null;
+    }
+    const resolved_path = path.resolve(raw_file_path.trim());
+    const extension = path.extname(resolved_path).toLowerCase();
+    if (!ALLOWED_FOUNTAIN_EXTENSIONS.has(extension)) {
+      return null;
+    }
+    return resolved_path;
+  }
+
+  ipcMain.handle("fountain:export-script", async (event, request_payload) => {
+    const safe_payload = request_payload && typeof request_payload === "object" ? request_payload : {};
+    const { script_segments, options = {}, file_path, save_dialog } = safe_payload;
     const fountain_text = serialize_segments_to_fountain(script_segments, options);
 
     if (save_dialog && electron_dialog_module) {
@@ -849,27 +952,38 @@ function register_fountain_handlers(ipcMain, getMainWindow) {
       });
 
       if (!save_result.canceled && save_result.filePath) {
-        const fs = require("fs");
-        fs.writeFileSync(save_result.filePath, fountain_text, "utf8");
-        return { success: true, file_path: save_result.filePath, fountain_text };
+        try {
+          write_file_atomically(save_result.filePath, fountain_text);
+          return { success: true, file_path: save_result.filePath, fountain_text };
+        } catch (write_error) {
+          return { success: false, error: write_error.message, fountain_text };
+        }
       }
       return { success: false, canceled: true, fountain_text };
     }
 
     if (file_path) {
-      const fs = require("fs");
-      fs.writeFileSync(file_path, fountain_text, "utf8");
-      return { success: true, file_path, fountain_text };
+      const safe_export_path = validate_fountain_file_path(file_path);
+      if (!safe_export_path) {
+        return { success: false, error: "Invalid Fountain export file path or extension (.fountain, .spmd, .txt required)." };
+      }
+      try {
+        write_file_atomically(safe_export_path, fountain_text);
+        return { success: true, file_path: safe_export_path, fountain_text };
+      } catch (write_error) {
+        return { success: false, error: write_error.message, fountain_text };
+      }
     }
 
     return { success: true, fountain_text };
   });
 
-  ipcMain.handle("fountain:import-script", async (event, request_payload = {}) => {
-    let raw_fountain_text = request_payload.fountain_text;
-    let target_file_path = request_payload.file_path;
+  ipcMain.handle("fountain:import-script", async (event, request_payload) => {
+    const safe_payload = request_payload && typeof request_payload === "object" ? request_payload : {};
+    let raw_fountain_text = safe_payload.fountain_text;
+    let target_file_path = safe_payload.file_path;
 
-    if (request_payload.open_dialog && electron_dialog_module) {
+    if (safe_payload.open_dialog && electron_dialog_module) {
       const parent_window = typeof getMainWindow === "function" ? getMainWindow() : null;
       const open_result = await electron_dialog_module.showOpenDialog(parent_window, {
         title: "Import Fountain Screenplay",
@@ -881,15 +995,27 @@ function register_fountain_handlers(ipcMain, getMainWindow) {
 
       if (!open_result.canceled && open_result.filePaths.length > 0) {
         target_file_path = open_result.filePaths[0];
-        const fs = require("fs");
-        raw_fountain_text = fs.readFileSync(target_file_path, "utf8");
+        try {
+          raw_fountain_text = fs.readFileSync(target_file_path, "utf8");
+        } catch (read_error) {
+          return { success: false, error: read_error.message };
+        }
       } else {
         return { success: false, canceled: true };
       }
     } else if (target_file_path) {
-      const fs = require("fs");
-      if (fs.existsSync(target_file_path)) {
-        raw_fountain_text = fs.readFileSync(target_file_path, "utf8");
+      const safe_import_path = validate_fountain_file_path(target_file_path);
+      if (!safe_import_path) {
+        return { success: false, error: "Invalid Fountain import file path or extension (.fountain, .spmd, .txt required)." };
+      }
+      if (!fs.existsSync(safe_import_path)) {
+        return { success: false, error: `Fountain file not found: ${safe_import_path}` };
+      }
+      try {
+        target_file_path = safe_import_path;
+        raw_fountain_text = fs.readFileSync(safe_import_path, "utf8");
+      } catch (read_error) {
+        return { success: false, error: read_error.message };
       }
     }
 
@@ -902,19 +1028,23 @@ function register_fountain_handlers(ipcMain, getMainWindow) {
     };
   });
 
-  ipcMain.handle("fountain:compute-analytics", async (event, request_payload = {}) => {
-    const { script_segments, voice_mapping } = request_payload;
-    return compute_script_analytics(script_segments, voice_mapping);
+  ipcMain.handle("fountain:compute-analytics", async (event, request_payload) => {
+    const safe_payload = request_payload && typeof request_payload === "object" ? request_payload : {};
+    return compute_script_analytics(safe_payload.script_segments, safe_payload.voice_mapping);
   });
 
-  ipcMain.handle("fountain:generate-outline-cards", async (event, request_payload = {}) => {
-    const { script_segments } = request_payload;
-    return generate_scene_outline_cards(script_segments);
+  ipcMain.handle("fountain:generate-outline-cards", async (event, request_payload) => {
+    const safe_payload = request_payload && typeof request_payload === "object" ? request_payload : {};
+    return generate_scene_outline_cards(safe_payload.script_segments);
   });
 
-  ipcMain.handle("fountain:compute-revision-diff", async (event, request_payload = {}) => {
-    const { previous_segments, current_segments, audio_cache_index } = request_payload;
-    return compute_revision_diff_and_cache_plan(previous_segments, current_segments, audio_cache_index);
+  ipcMain.handle("fountain:compute-revision-diff", async (event, request_payload) => {
+    const safe_payload = request_payload && typeof request_payload === "object" ? request_payload : {};
+    return compute_revision_diff_and_cache_plan(
+      safe_payload.previous_segments,
+      safe_payload.current_segments,
+      safe_payload.audio_cache_index
+    );
   });
 }
 

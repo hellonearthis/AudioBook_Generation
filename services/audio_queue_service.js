@@ -19,10 +19,20 @@ ffmpeg.setFfmpegPath(ffmpegStatic);
 
 const { get_resolved_configuration } = require("./config_service");
 const {
+  probe_service_health,
   release_comfyui_vram,
   ensure_comfyui_ready,
   ensure_llama_vram_released
 } = require("./service_health_service");
+
+const {
+  resolve_active_tts_engine_route,
+  resolve_tts_engine_family
+} = require("./tts_engine_registry");
+
+const {
+  open_comfyui_ws_session
+} = require("./comfyui_ws_client");
 
 const {
   dispatch_http_post_request
@@ -60,16 +70,46 @@ const {
   format_natural_auk_voice_description,
   transform_simple_emotion_label_into_rich_description_string,
   assemble_directorial_speech_prompt_blocks,
-  extract_and_translate_paralinguistic_cues
+  extract_and_translate_paralinguistic_cues,
+  estimate_auk_tts_seconds,
+  split_text_for_auk_30s_budget,
+  select_auk_pass2_steps_for_chunk,
+  build_auk_two_pass_plan,
+  build_auk_chained_workflow_graph
 } = require("./audio_prompt_formatter");
 
 let audio_generation_task_queue = [];
 let audio_generation_queue_is_processing = false;
+let audio_generation_queue_is_paused = false;
+// WHAT: Monotonic generation counter invalidated on stop-and-clear or reset.
+// WHY:  Prevents an in-flight ComfyUI worker from continuing to poll, running later
+//       chunks, emitting stale status updates, or launching a duplicate queue loop
+//       after the user clears/resets the queue and enqueues fresh work.
+let audio_generation_queue_generation_id = 0;
+let current_active_queue_task_summary = null;
 let cached_comfyui_base_directory_path = null;
 let last_known_comfyui_endpoint_url = "http://127.0.0.1:8188";
 let last_executed_workflow_family = null;
 let consecutive_drama3_generation_count = 0;
 const DRAMA3_EXPERT_CACHE_CLEANUP_THRESHOLD = 5;
+
+function create_queue_task_id() {
+  return `qtask_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+async function interrupt_comfyui_active_prompt(comfyui_server_endpoint) {
+  const endpoint_url = (comfyui_server_endpoint || last_known_comfyui_endpoint_url || "http://127.0.0.1:8188").replace(/\/+$/, "");
+  try {
+    await dispatch_http_post_request(`${endpoint_url}/interrupt`, {});
+  } catch (interrupt_error) {
+    console.warn("[Queue Control] ComfyUI /interrupt warning:", interrupt_error.message);
+  }
+  try {
+    await dispatch_http_post_request(`${endpoint_url}/queue`, { clear: true });
+  } catch (clear_error) {
+    console.warn("[Queue Control] ComfyUI /queue clear warning:", clear_error.message);
+  }
+}
 
 /**
  * WHAT: Identifies the underlying model family of a workflow type identifier.
@@ -79,17 +119,7 @@ const DRAMA3_EXPERT_CACHE_CLEANUP_THRESHOLD = 5;
  * @returns {"drama3" | "auk" | "qwen"} The corresponding workflow family.
  */
 function get_workflow_family(workflow_type) {
-  if (!workflow_type || typeof workflow_type !== "string") {
-    return "auk";
-  }
-  const normalized_type = workflow_type.toLowerCase();
-  if (normalized_type.startsWith("drama3")) {
-    return "drama3";
-  }
-  if (normalized_type.startsWith("qwen")) {
-    return "qwen";
-  }
-  return "auk";
+  return resolve_tts_engine_family(workflow_type);
 }
 
 // WHAT: In-memory cache for parsed ComfyUI workflow JSON structures.
@@ -105,45 +135,194 @@ const WORKFLOW_JSON_CACHE = new Map();
  * @returns {Record<string, any>} Cloned workflow payload object.
  */
 function get_cloned_workflow_template(workflow_template_absolute_path) {
-  if (!WORKFLOW_JSON_CACHE.has(workflow_template_absolute_path)) {
-    if (!filesystem_library.existsSync(workflow_template_absolute_path)) {
+  let file_stats_record;
+  try {
+    file_stats_record = filesystem_library.statSync(workflow_template_absolute_path);
+  } catch (stat_error) {
+    if (stat_error && stat_error.code === "ENOENT") {
       throw new Error(`ComfyUI workflow API template not found at: ${workflow_template_absolute_path}`);
     }
+    throw stat_error;
+  }
+
+  const file_mtime_ms = file_stats_record.mtimeMs;
+  const cached_entry = WORKFLOW_JSON_CACHE.get(workflow_template_absolute_path);
+
+  if (!cached_entry || cached_entry.mtimeMs !== file_mtime_ms) {
     const raw_file_content = filesystem_library.readFileSync(workflow_template_absolute_path, "utf-8");
     const parsed_payload = JSON.parse(raw_file_content);
-    WORKFLOW_JSON_CACHE.set(workflow_template_absolute_path, parsed_payload);
+    WORKFLOW_JSON_CACHE.set(workflow_template_absolute_path, {
+      mtimeMs: file_mtime_ms,
+      payload: parsed_payload
+    });
   }
-  return structuredClone(WORKFLOW_JSON_CACHE.get(workflow_template_absolute_path));
+  return structuredClone(WORKFLOW_JSON_CACHE.get(workflow_template_absolute_path).payload);
 }
 
 // WHAT: In-memory cache for compiled project pronunciation lexicon rules.
 // WHY: Prevents reading and compiling lexicon rules on every single line in a queue batch,
-//      while automatically invalidating whenever lexicon.json or project_state.json updates.
+//      while automatically invalidating whenever lexicon.json or project_state.json is modified OR deleted.
 let cached_project_lexicon_path = null;
 let cached_compiled_lexicon_rules = null;
-let cached_lexicon_mtime_ms = 0;
+let cached_lexicon_state_fingerprint = "";
+
+// WHAT: Builds a composite fingerprint reflecting both file existence and modification timestamp.
+// WHY:  Using Math.max(lexicon_mtime, project_state_mtime) misses deletions of lexicon.json when
+//       project_state.json is newer; encoding each file independently guarantees accurate invalidation.
+function compute_file_existence_and_mtime_fingerprint(absolute_file_path) {
+  try {
+    const file_stats_record = filesystem_library.statSync(absolute_file_path);
+    return `1:${file_stats_record.mtimeMs}`;
+  } catch (stat_error) {
+    if (stat_error && stat_error.code === "ENOENT") {
+      return "0:0";
+    }
+    return "err:0";
+  }
+}
 
 function get_compiled_project_lexicon(project_root_directory_path) {
   const lexicon_file_path = path_library.join(project_root_directory_path, "lexicon.json");
   const project_state_file_path = path_library.join(project_root_directory_path, "project_state.json");
 
-  let current_mtime_ms = 0;
-  if (filesystem_library.existsSync(lexicon_file_path)) {
-    try { current_mtime_ms = Math.max(current_mtime_ms, filesystem_library.statSync(lexicon_file_path).mtimeMs); } catch (_) {}
-  }
-  if (filesystem_library.existsSync(project_state_file_path)) {
-    try { current_mtime_ms = Math.max(current_mtime_ms, filesystem_library.statSync(project_state_file_path).mtimeMs); } catch (_) {}
-  }
+  const current_lexicon_state_fingerprint = [
+    compute_file_existence_and_mtime_fingerprint(lexicon_file_path),
+    compute_file_existence_and_mtime_fingerprint(project_state_file_path)
+  ].join("|");
 
-  if (cached_project_lexicon_path === lexicon_file_path && cached_compiled_lexicon_rules !== null && cached_lexicon_mtime_ms === current_mtime_ms) {
+  if (
+    cached_project_lexicon_path === lexicon_file_path &&
+    cached_compiled_lexicon_rules !== null &&
+    cached_lexicon_state_fingerprint === current_lexicon_state_fingerprint
+  ) {
     return cached_compiled_lexicon_rules;
   }
 
   const loaded_entries = load_project_lexicon_from_disk(project_root_directory_path);
   cached_compiled_lexicon_rules = compile_lexicon_rules(loaded_entries);
   cached_project_lexicon_path = lexicon_file_path;
-  cached_lexicon_mtime_ms = current_mtime_ms;
+  cached_lexicon_state_fingerprint = current_lexicon_state_fingerprint;
   return cached_compiled_lexicon_rules;
+}
+
+// WHAT: Resolves a speaker key and profile record from a project's voice mapping dictionary.
+// WHY:  Prefers exact matches, then case/punctuation-insensitive matches, then the LONGEST
+//       partial/alias match so short names (e.g. "Ann" or "Nar") never accidentally hijack
+//       longer names (e.g. "Annette" or "Narrator").
+function resolve_speaker_entry_from_voice_mapping(voice_mapping_dictionary, raw_speaker_name) {
+  const safe_voice_mapping = (voice_mapping_dictionary && typeof voice_mapping_dictionary === "object")
+    ? voice_mapping_dictionary
+    : {};
+  const trimmed_speaker_name = String(raw_speaker_name || "").trim();
+
+  if (!trimmed_speaker_name) {
+    return { active_speaker_name: "", character_mapping_profile: {} };
+  }
+  if (safe_voice_mapping[trimmed_speaker_name]) {
+    return {
+      active_speaker_name: trimmed_speaker_name,
+      character_mapping_profile: safe_voice_mapping[trimmed_speaker_name]
+    };
+  }
+
+  const lowercase_target_speaker = trimmed_speaker_name.toLowerCase();
+  const normalized_target_speaker = lowercase_target_speaker.replace(/[^a-z0-9]+/g, " ").trim();
+  const available_voice_keys = Object.keys(safe_voice_mapping);
+
+  const exact_normalized_matched_key = available_voice_keys.find((candidate_voice_key) => {
+    const lowercase_candidate_key = candidate_voice_key.trim().toLowerCase();
+    const normalized_candidate_key = lowercase_candidate_key.replace(/[^a-z0-9]+/g, " ").trim();
+    return lowercase_candidate_key === lowercase_target_speaker || normalized_candidate_key === normalized_target_speaker;
+  });
+
+  if (exact_normalized_matched_key) {
+    return {
+      active_speaker_name: exact_normalized_matched_key,
+      character_mapping_profile: safe_voice_mapping[exact_normalized_matched_key]
+    };
+  }
+
+  // WHAT: Select the longest normalized key (length >= 3) that matches as a substring.
+  // WHY:  Maximizing match length prevents short alias keys from shadowing more specific character names.
+  let longest_partial_matched_key = null;
+  let longest_partial_match_length = 0;
+  for (const candidate_voice_key of available_voice_keys) {
+    const normalized_candidate_key = candidate_voice_key.trim().toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+    if (
+      normalized_candidate_key.length >= 3 &&
+      (normalized_target_speaker.includes(normalized_candidate_key) || normalized_candidate_key.includes(normalized_target_speaker)) &&
+      normalized_candidate_key.length > longest_partial_match_length
+    ) {
+      longest_partial_matched_key = candidate_voice_key;
+      longest_partial_match_length = normalized_candidate_key.length;
+    }
+  }
+
+  if (longest_partial_matched_key) {
+    return {
+      active_speaker_name: longest_partial_matched_key,
+      character_mapping_profile: safe_voice_mapping[longest_partial_matched_key]
+    };
+  }
+
+  return { active_speaker_name: trimmed_speaker_name, character_mapping_profile: {} };
+}
+
+// WHAT: Resolves the best available reference audio file path for zero-shot voice cloning workflows.
+// WHY:  Eliminates duplicated anchor/reference lookup code across AuK Voice Clone and Drama 3 Voice Clone
+//       while guaranteeing consistent priority order: segment render override -> profile -> anchors -> references.
+function resolve_character_reference_audio_path({
+  segment_render_block,
+  global_character_mapping,
+  cell_override_mapping,
+  workspace_directory_path,
+  project_name,
+  active_speaker_name
+}) {
+  const direct_candidate_paths = [
+    segment_render_block && segment_render_block.reference_audio,
+    global_character_mapping && global_character_mapping.voice && global_character_mapping.voice.reference_audio,
+    cell_override_mapping && cell_override_mapping.referenceAudioPath,
+    cell_override_mapping && cell_override_mapping.reference_audio_path,
+    global_character_mapping && global_character_mapping.anchorFilePath,
+    global_character_mapping && global_character_mapping.referenceAudioPath,
+    global_character_mapping && global_character_mapping.reference_audio_path
+  ];
+
+  const existing_direct_path = direct_candidate_paths.find(
+    (candidate_path) => candidate_path && filesystem_library.existsSync(candidate_path)
+  );
+  if (existing_direct_path) {
+    return existing_direct_path;
+  }
+
+  const standardized_speaker_name = String(active_speaker_name || "").toLowerCase().replace(/\s+/g, "_");
+  const project_audio_directory = path_library.join(workspace_directory_path, project_name, "audio");
+  const potential_anchor_paths = [
+    path_library.join(project_audio_directory, "anchors", `${standardized_speaker_name}_anchor.wav`),
+    path_library.join(project_audio_directory, "anchors", `character_voice_${standardized_speaker_name}.wav`),
+    path_library.join(project_audio_directory, "anchors", `${standardized_speaker_name}_master.wav`)
+  ];
+
+  const existing_anchor_path = potential_anchor_paths.find(
+    (candidate_anchor_path) => filesystem_library.existsSync(candidate_anchor_path)
+  );
+  if (existing_anchor_path) {
+    return existing_anchor_path;
+  }
+
+  const references_subfolder_path = path_library.join(project_audio_directory, "references", standardized_speaker_name);
+  if (filesystem_library.existsSync(references_subfolder_path)) {
+    const available_reference_files = filesystem_library.readdirSync(references_subfolder_path);
+    const matching_audio_filename = available_reference_files.find((filename_candidate) =>
+      /\.(wav|mp3|flac)$/i.test(filename_candidate)
+    );
+    if (matching_audio_filename) {
+      return path_library.join(references_subfolder_path, matching_audio_filename);
+    }
+  }
+
+  return "";
 }
 
 /**
@@ -174,7 +353,14 @@ async function apply_audio_pacing_padding(input_audio_path, output_audio_path, p
     return;
   }
 
-  const temporary_pacing_output_path = `${output_audio_path}.pacing_${Date.now()}.tmp`;
+  const parsed_output_path = path_library.parse(output_audio_path);
+  const safe_ext = (parsed_output_path.ext && parsed_output_path.ext.length > 1)
+    ? parsed_output_path.ext
+    : ".flac";
+  const temporary_pacing_output_path = path_library.join(
+    parsed_output_path.dir,
+    `${parsed_output_path.name}.pacing_${Date.now()}.tmp${safe_ext}`
+  );
   try {
     await new Promise((resolve, reject) => {
       ffmpeg(input_audio_path)
@@ -195,6 +381,209 @@ async function apply_audio_pacing_padding(input_audio_path, output_audio_path, p
       try { filesystem_library.unlinkSync(temporary_pacing_output_path); } catch (_) {}
     }
     filesystem_library.copyFileSync(input_audio_path, output_audio_path);
+  }
+}
+
+/**
+ * WHAT: Stages a <=6s trimmed 24kHz PCM WAV copy of a character's anchor audio into ComfyUI/input.
+ * WHY:  AuK enforces a strict 30s combined limit (ref audio + generated audio <= 30s).
+ *       Outputting genuine 24kHz 16-bit PCM WAV avoids codec/extension mismatches in LoadAudio,
+ *       falling back to raw extension copy only if ffmpeg fails.
+ *
+ * @param {string} source_path
+ * @param {string} dest_wav_path
+ * @param {string} fallback_dest_path
+ * @param {number} max_seconds
+ * @returns {Promise<{ staged_path: string, staged_filename: string }>}
+ */
+async function stage_trimmed_auk_reference_audio(source_path, dest_wav_path, fallback_dest_path, max_seconds = 6.0) {
+  try {
+    const fade_start = Math.max(0.1, Number((max_seconds - 0.15).toFixed(2)));
+    await new Promise((resolve, reject) => {
+      ffmpeg(source_path)
+        .setStartTime(0)
+        .duration(max_seconds)
+        .audioCodec("pcm_s16le")
+        .audioFrequency(24000)
+        .toFormat("wav")
+        .audioFilters([`afade=t=out:st=${fade_start}:d=0.15`])
+        .output(dest_wav_path)
+        .on("end", () => resolve())
+        .on("error", (trim_error) => reject(trim_error))
+        .run();
+    });
+    return {
+      staged_path: dest_wav_path,
+      staged_filename: path_library.basename(dest_wav_path)
+    };
+  } catch (trim_err) {
+    console.warn(`[AuK Reference Trim] Falling back to raw anchor copy (${trim_err.message})`);
+    const raw_target_path = fallback_dest_path || dest_wav_path;
+    filesystem_library.copyFileSync(source_path, raw_target_path);
+    return {
+      staged_path: raw_target_path,
+      staged_filename: path_library.basename(raw_target_path)
+    };
+  }
+}
+
+/**
+ * WHAT: Concatenates multi-chunk AuK outputs seamlessly into a single FLAC file.
+ * WHY:  Long narration paragraphs split to stay under AuK's 30s limit must reassemble
+ *       into one seamless take before silence padding and normalization.
+ *
+ * @param {ReadonlyArray<string>} chunk_paths
+ * @param {string} output_path
+ * @returns {Promise<void>}
+ */
+async function concatenate_audio_chunks_ffmpeg(chunk_paths, output_path) {
+  const list_file_path = `${output_path}.concat_${Date.now()}.txt`;
+  try {
+    const list_contents = chunk_paths
+      .map((chunk_p) => `file '${String(chunk_p).replace(/\\/g, "/").replace(/'/g, "'\\''")}'`)
+      .join("\n");
+    filesystem_library.writeFileSync(list_file_path, list_contents, "utf-8");
+
+    await new Promise((resolve, reject) => {
+      ffmpeg()
+        .input(list_file_path)
+        .inputOptions(["-f concat", "-safe 0"])
+        .audioCodec("flac")
+        .output(output_path)
+        .on("end", () => resolve())
+        .on("error", (concat_err) => reject(concat_err))
+        .run();
+    });
+  } finally {
+    if (filesystem_library.existsSync(list_file_path)) {
+      try { filesystem_library.unlinkSync(list_file_path); } catch (_) {}
+    }
+  }
+}
+
+/**
+ * WHAT: Dispatches a single ComfyUI API workflow JSON, polls for completion, and returns output audio path.
+ * WHY:  Lets both single-shot workflows and multi-chunk AuK runs share the exact same ComfyUI execution path.
+ *
+ * @param {string} comfyui_api_url
+ * @param {Record<string, any>} workflow_payload
+ * @param {string} save_node_id
+ * @param {string} filename_prefix
+ * @param {string} comfyui_base_dir
+ * @returns {Promise<string>}
+ */
+async function execute_single_comfyui_prompt_and_get_audio_path(
+  comfyui_api_url,
+  workflow_payload,
+  save_node_id,
+  filename_prefix,
+  comfyui_base_dir,
+  is_cancelled_callback = null,
+  on_progress_callback = null
+) {
+  if (typeof is_cancelled_callback === "function" && is_cancelled_callback()) {
+    const cancellation_error = new Error("Audio queue job was cancelled.");
+    cancellation_error.is_queue_cancelled = true;
+    throw cancellation_error;
+  }
+
+  if (workflow_payload[save_node_id] && workflow_payload[save_node_id].inputs) {
+    workflow_payload[save_node_id].inputs.filename_prefix = filename_prefix;
+  }
+
+  // WHAT: Attempt a ComfyUI WebSocket session for live step progress and instant completion.
+  // WHY:  Replaces blind HTTP polling whenever /ws is reachable, falling back cleanly if offline/dropped.
+  const websocket_client_id = `audiobooks_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const websocket_session = await open_comfyui_ws_session(comfyui_api_url, websocket_client_id, {
+    on_progress: on_progress_callback,
+    is_cancelled: is_cancelled_callback
+  });
+
+  try {
+    const prompt_request_body = websocket_session.is_connected
+      ? { prompt: workflow_payload, client_id: websocket_client_id }
+      : { prompt: workflow_payload };
+    const comfyui_response = await dispatch_http_post_request(`${comfyui_api_url}/prompt`, prompt_request_body);
+    const prompt_execution_id = comfyui_response.prompt_id;
+
+    if (websocket_session.is_connected) {
+      const ws_outcome = await websocket_session.wait_for_prompt_completion(prompt_execution_id, 300000);
+      if (ws_outcome.status === "cancelled") {
+        const cancellation_error = new Error("Audio queue job was cancelled.");
+        cancellation_error.is_queue_cancelled = true;
+        throw cancellation_error;
+      }
+      if (ws_outcome.status === "error") {
+        throw new Error(ws_outcome.message || "ComfyUI WebSocket execution error.");
+      }
+      // On "completed", verify /history once immediately; on "fallback", loop below polls until done.
+    }
+
+    let rendering_is_active = true;
+    let check_iterations_limit = 0;
+
+    while (rendering_is_active && check_iterations_limit < 600) {
+      if (typeof is_cancelled_callback === "function" && is_cancelled_callback()) {
+        const cancellation_error = new Error("Audio queue job was cancelled.");
+        cancellation_error.is_queue_cancelled = true;
+        throw cancellation_error;
+      }
+
+      if (check_iterations_limit > 0) {
+        const adaptive_poll_delay_ms = compute_adaptive_poll_interval_ms(check_iterations_limit);
+        await new Promise((resolve_delay) => setTimeout(resolve_delay, adaptive_poll_delay_ms));
+      }
+
+      if (typeof is_cancelled_callback === "function" && is_cancelled_callback()) {
+        const cancellation_error = new Error("Audio queue job was cancelled.");
+        cancellation_error.is_queue_cancelled = true;
+        throw cancellation_error;
+      }
+
+      const queue_status_payload = await fetch_comfyui_queue_history(comfyui_api_url, prompt_execution_id);
+      if (queue_status_payload && queue_status_payload[prompt_execution_id]) {
+        rendering_is_active = false;
+
+        const comfyui_history_entry = queue_status_payload[prompt_execution_id];
+        let target_output_node_entry = comfyui_history_entry.outputs ? comfyui_history_entry.outputs[save_node_id] : null;
+        if (!target_output_node_entry || !target_output_node_entry.audio || target_output_node_entry.audio.length === 0) {
+          for (const output_node_identifier of Object.keys(comfyui_history_entry.outputs || {})) {
+            const candidate_output_node = comfyui_history_entry.outputs[output_node_identifier];
+            if (candidate_output_node && candidate_output_node.audio && candidate_output_node.audio.length > 0) {
+              target_output_node_entry = candidate_output_node;
+              break;
+            }
+          }
+        }
+
+        if (!target_output_node_entry || !target_output_node_entry.audio || target_output_node_entry.audio.length === 0) {
+          throw new Error(`ComfyUI workflow finished but no audio output was found for execution ${prompt_execution_id}.`);
+        }
+
+        const audio_output_entry = target_output_node_entry.audio[0];
+        const relative_rendered_audio_path = path_library.join(
+          audio_output_entry.subfolder || "",
+          audio_output_entry.filename
+        );
+        const absolute_comfyui_output_wav_path = path_library.join(
+          comfyui_base_dir, "output", relative_rendered_audio_path
+        );
+
+        if (!filesystem_library.existsSync(absolute_comfyui_output_wav_path)) {
+          throw new Error(`Synthesized file was not found in ComfyUI output at: ${absolute_comfyui_output_wav_path}`);
+        }
+        return absolute_comfyui_output_wav_path;
+      }
+      if (check_iterations_limit === 0) {
+        const initial_poll_delay_ms = compute_adaptive_poll_interval_ms(0);
+        await new Promise((resolve_delay) => setTimeout(resolve_delay, initial_poll_delay_ms));
+      }
+      check_iterations_limit++;
+    }
+
+    throw new Error("ComfyUI synthesis timed out.");
+  } finally {
+    websocket_session.close();
   }
 }
 
@@ -346,8 +735,15 @@ async function execute_sequential_generation_queue(getMainWindow) {
     }
   }
 
+  if (audio_generation_queue_is_paused) {
+    audio_generation_queue_is_processing = false;
+    current_active_queue_task_summary = null;
+    return;
+  }
+
   if (audio_generation_task_queue.length === 0) {
     audio_generation_queue_is_processing = false;
+    current_active_queue_task_summary = null;
     consecutive_drama3_generation_count = 0;
     last_executed_workflow_family = null;
     await release_comfyui_vram();
@@ -355,7 +751,19 @@ async function execute_sequential_generation_queue(getMainWindow) {
   }
 
   audio_generation_queue_is_processing = true;
+  const active_queue_generation_id = audio_generation_queue_generation_id;
+  const is_current_generation_cancelled = () => active_queue_generation_id !== audio_generation_queue_generation_id;
   const current_active_task = audio_generation_task_queue.shift();
+  current_active_queue_task_summary = {
+    task_id: current_active_task.task_id || create_queue_task_id(),
+    index_position: current_active_task.script_segment_data.index_position,
+    speaker: current_active_task.script_segment_data.speaker || "Unknown",
+    text_preview: String(current_active_task.script_segment_data.text || "").slice(0, 75),
+    take_number: current_active_task.take_number || 1,
+    is_directorial: Boolean(current_active_task.is_directorial_segment_flag),
+    comfyui_api_url_address: current_active_task.comfyui_api_url_address,
+    started_at: Date.now()
+  };
   
   const segment_index_position = current_active_task.script_segment_data.index_position;
   const target_file_prefix_label = current_active_task.is_directorial_segment_flag ? "line_directorial" : "line";
@@ -389,17 +797,12 @@ async function execute_sequential_generation_queue(getMainWindow) {
   let staged_temporary_reference_audio_absolute_path = null;
 
   try {
-    let comfyui_is_reachable = await new Promise((resolve_ping) => {
-      const ping_request = http_client_library.get(`${current_active_task.comfyui_api_url_address}/system_stats`, (http_response_object) => {
-        resolve_ping(http_response_object.statusCode === 200);
-      }).on('error', () => {
-        resolve_ping(false);
-      });
-      ping_request.setTimeout(2500, () => {
-        ping_request.destroy();
-        resolve_ping(false);
-      });
-    });
+    // WHAT: Reuse the shared IPv4-safe, socket-draining health probe instead of a duplicate raw http.get.
+    // WHY:  Prevents Node v17+ localhost->::1 timeouts and avoids leaking unread /system_stats response sockets.
+    const comfyui_is_reachable = await probe_service_health(
+      `${current_active_task.comfyui_api_url_address}/system_stats`,
+      2500
+    );
 
     if (!comfyui_is_reachable) {
       notify_renderer({
@@ -420,76 +823,26 @@ async function execute_sequential_generation_queue(getMainWindow) {
 
     await ensure_llama_vram_released(current_active_task.lm_studio_api_url_address);
 
-    const active_speaker_name = current_active_task.script_segment_data.speaker;
-    const global_character_mapping = current_active_task.voice_configuration_mapping[active_speaker_name] || {};
+    const resolved_speaker_entry = resolve_speaker_entry_from_voice_mapping(
+      current_active_task.voice_configuration_mapping,
+      current_active_task.script_segment_data.speaker
+    );
+    const active_speaker_name = resolved_speaker_entry.active_speaker_name;
+    const global_character_mapping = resolved_speaker_entry.character_mapping_profile;
+
     const cell_override_mapping = current_active_task.script_segment_data.workflowOverride || {};
     const segment_render_block = current_active_task.script_segment_data.render || {};
 
-    let active_workflow_type = cell_override_mapping.workflowType || "inherit";
-    if (active_workflow_type === "inherit" || active_workflow_type === "custom" || active_workflow_type === "design") {
-      // WHAT: Multi-Engine Workflow Routing:
-      // If a reference audio or anchor WAV exists, route to Voice Clone.
-      // Otherwise, route to Instruct-TTS or Text-to-Speech.
-      const has_reference_or_anchor = Boolean(
-        global_character_mapping.anchorFilePath ||
-        global_character_mapping.voice?.reference_audio ||
-        global_character_mapping.referenceAudioPath ||
-        cell_override_mapping.referenceAudioPath
-      );
-
-      if (global_character_mapping.workflowType === "drama3_voice_clone" || global_character_mapping.synthesisMode === "drama3_clone") {
-        active_workflow_type = "drama3_voice_clone";
-      } else if (global_character_mapping.workflowType === "drama3_tts" || global_character_mapping.synthesisMode === "drama3_tts") {
-        active_workflow_type = "drama3_tts";
-      } else if (global_character_mapping.workflowType === "auk_voice_clone" || global_character_mapping.synthesisMode === "auk_clone") {
-        active_workflow_type = "auk_voice_clone";
-      } else if (global_character_mapping.workflowType === "auk_instruct_tts" || global_character_mapping.synthesisMode === "auk_design") {
-        active_workflow_type = "auk_instruct_tts";
-      } else if (has_reference_or_anchor) {
-        active_workflow_type = "auk_voice_clone";
-      } else {
-        active_workflow_type = "auk_instruct_tts";
-      }
-    }
-
-    // WHAT: Handle generic drama3 alias
-    if (active_workflow_type === "drama3") {
-      const has_reference_or_anchor = Boolean(
-        global_character_mapping.anchorFilePath ||
-        global_character_mapping.voice?.reference_audio ||
-        global_character_mapping.referenceAudioPath ||
-        cell_override_mapping.referenceAudioPath
-      );
-      active_workflow_type = has_reference_or_anchor ? "drama3_voice_clone" : "drama3_tts";
-    }
-
-    // WHAT: Normalize legacy workflow aliases to pure AuK workflows
-    if (active_workflow_type === "design" || active_workflow_type === "custom" || active_workflow_type === "seed") {
-      const has_reference_or_anchor = Boolean(
-        global_character_mapping.anchorFilePath ||
-        global_character_mapping.voice?.reference_audio ||
-        global_character_mapping.referenceAudioPath ||
-        cell_override_mapping.referenceAudioPath
-      );
-      active_workflow_type = has_reference_or_anchor ? "auk_voice_clone" : "auk_instruct_tts";
-    }
-
-    let workflow_filename;
-    if (active_workflow_type === "drama3_voice_clone" || active_workflow_type === "drama3_clone") {
-      active_workflow_type = "drama3_voice_clone";
-      workflow_filename = "drama3_voice_clone_api.json";
-    } else if (active_workflow_type === "drama3_tts" || active_workflow_type === "drama3_text_to_speech" || active_workflow_type === "drama3_design") {
-      active_workflow_type = "drama3_tts";
-      workflow_filename = "drama3_text_to_speech_api.json";
-    } else if (active_workflow_type === "auk_voice_clone" || active_workflow_type === "auk_clone" || active_workflow_type === "clone") {
-      active_workflow_type = "auk_voice_clone";
-      workflow_filename = "AuK-02-Voice-Clone_api.json";
-    } else {
-      active_workflow_type = "auk_instruct_tts";
-      workflow_filename = "AuK-01-Instruct-TTS_api.json";
-    }
-
-    const current_workflow_family = get_workflow_family(active_workflow_type);
+    // WHAT: Resolve canonical workflow route from the single data-driven TTS_ENGINE_REGISTRY table.
+    // WHY:  Guarantees backend synthesis matches the Card Back Inspector preview with zero duplicated if/else ladders.
+    const resolved_engine_route = resolve_active_tts_engine_route(
+      cell_override_mapping,
+      global_character_mapping,
+      segment_render_block
+    );
+    const active_workflow_type = resolved_engine_route.id;
+    const workflow_filename = resolved_engine_route.workflow_filename;
+    const current_workflow_family = resolved_engine_route.family;
 
     // WHAT: Model Family Swap VRAM Cleanup & Drama3 Expert Cache Management.
     // WHY: Drama3 expert cache (~2.6 GiB) and AuK weights cannot coexist comfortably on GPUs with constrained VRAM.
@@ -511,7 +864,7 @@ async function execute_sequential_generation_queue(getMainWindow) {
     last_executed_workflow_family = current_workflow_family;
     const workflow_template_absolute_path = path_library.join(__dirname, "..", "comfyui_workflows", workflow_filename);
 
-    const comfyui_workflow_nodes_payload = get_cloned_workflow_template(workflow_template_absolute_path);
+    let comfyui_workflow_nodes_payload = get_cloned_workflow_template(workflow_template_absolute_path);
     
     const speaker_gender_specification = global_character_mapping.gender || "neutral";
     const speaker_age_specification = global_character_mapping.age || "adult";
@@ -653,11 +1006,34 @@ async function execute_sequential_generation_queue(getMainWindow) {
       current_active_task.project_name
     );
 
-    // WHAT: Compute deterministic content hash for this take including Line Inspector parameters.
+    // WHAT: Apply line-specific phonetic overrides and project pronunciation lexicon before cache lookup & synthesis.
+    // WHY:  So updating lexicon.json or per-line phonetic respellings invalidates stale audio cache hits immediately.
+    const line_phonetic_overrides = current_active_task.script_segment_data.phonetic_overrides || {};
+    const project_lexicon_rules = get_compiled_project_lexicon(project_root_directory_path);
+
+    const { transformed_text: line_phonetically_conditioned_text } = apply_pronunciation_lexicon(
+      target_dialogue_text,
+      line_phonetic_overrides
+    );
+    const { transformed_text: phonetically_conditioned_dialogue_text } = apply_pronunciation_lexicon(
+      line_phonetically_conditioned_text,
+      project_lexicon_rules
+    );
+
+    const cache_anchor_path = cell_override_mapping.referenceAudioPath ||
+      global_character_mapping.anchorFilePath ||
+      global_character_mapping.referenceAudioPath ||
+      "";
+    const is_narrator_segment_for_cache =
+      String(current_active_task.script_segment_data.type || "").toLowerCase() === "narrator" ||
+      active_speaker_name.toLowerCase() === "narrator";
+
+    // WHAT: Compute deterministic content hash for this take including Line Inspector & AuK pipeline parameters.
     // WHY: If an identical take was generated previously, we can skip GPU synthesis entirely.
-    //      Any tweak to subtext, phonetics, pause durations, or breath invalidates the hash.
+    //      Any tweak to subtext, director notes, whisper toggle, AuK emotion, anchor WAV, phonetics,
+    //      pause durations, breath, or manual gen_seconds invalidates the hash.
     const take_content_hash_string = compute_take_content_hash({
-      text: target_dialogue_text,
+      text: phonetically_conditioned_dialogue_text,
       speaker: active_speaker_name,
       voice: cell_override_mapping.voice || global_character_mapping.voice,
       seed: active_seed_value,
@@ -672,7 +1048,14 @@ async function execute_sequential_generation_queue(getMainWindow) {
       pre_pause_ms: pre_pause_ms,
       post_pause_ms: post_pause_ms,
       inject_breath: inject_breath_flag,
-      energy: raw_segment_energy
+      energy: raw_segment_energy,
+      director_note: raw_director_note,
+      anchor_path: cache_anchor_path,
+      pipeline_rev: current_workflow_family === "auk" ? "auk_v2" : "",
+      is_whisper: Boolean(current_active_task.script_segment_data.is_whisper),
+      auk08_emotion: current_active_task.script_segment_data.auk08_emotion || "",
+      is_narrator: is_narrator_segment_for_cache,
+      gen_seconds: segment_render_block.gen_seconds
     });
 
     // WHAT: Check if we have an instant cache hit on disk.
@@ -702,26 +1085,14 @@ async function execute_sequential_generation_queue(getMainWindow) {
       });
 
       // WHAT: Advance to the next item in the queue without blocking GPU.
-      execute_sequential_generation_queue(getMainWindow);
+      if (!is_current_generation_cancelled()) {
+        execute_sequential_generation_queue(getMainWindow);
+      }
       return;
     }
 
-    // WHAT: Apply line-specific phonetic overrides and project pronunciation lexicon before synthesis.
-    // WHY: Individual line inspector respellings take precedence over project-wide lexicon rules,
-    //      ensuring actor-guided pronunciation overrides fantasy words, names, and acronyms.
-    const line_phonetic_overrides = current_active_task.script_segment_data.phonetic_overrides || {};
-    const project_lexicon_rules = get_compiled_project_lexicon(project_root_directory_path);
-
-    const { transformed_text: line_phonetically_conditioned_text } = apply_pronunciation_lexicon(
-      target_dialogue_text,
-      line_phonetic_overrides
-    );
-    const { transformed_text: phonetically_conditioned_dialogue_text } = apply_pronunciation_lexicon(
-      line_phonetically_conditioned_text,
-      project_lexicon_rules
-    );
-
     let save_node_id_string = "43";
+    let auk_chunk_workflows = null;
 
     if (active_workflow_type === "custom") {
       save_node_id_string = "43";
@@ -1001,120 +1372,94 @@ async function execute_sequential_generation_queue(getMainWindow) {
     } else if (active_workflow_type === "auk_voice_clone" || active_workflow_type === "auk_clone") {
       save_node_id_string = "5";
 
-      // WHAT: Synthesizing plain-language instruction and duration estimate for AuK.
-      // WHY: AuK Zero-Shot Voice Clone uses the reference audio for static character vocal identity,
-      //      while the secondary input carries the line-specific instruction (emotion, delivery notes, relationship state, subtext).
-      const raw_intensity = segment_render_block.intensity ?? current_active_task.script_segment_data.intensity ?? 0.4;
-      const raw_expression = segment_render_block.expression ?? current_active_task.script_segment_data.expression ?? "balanced";
-      const adjusted_intensity = Math.min(1.0, Math.max(0.1, raw_intensity * (raw_segment_energy || 1.0)));
-      const raw_line_direction = segment_render_block.instruction || 
-                                 current_active_task.script_segment_data.direction || 
-                                 current_active_task.script_segment_data.delivery?.instruction || 
+      // WHAT: Build an AuK-native two-pass plan and <=18s chunk list for 30s sequence headroom.
+      // WHY:  Comfyui-Auk-T8 Zero-Shot TTS ignores `secondary` and enforces ref + gen <= 30s.
+      //       Emotions, whispers, and nonverbal sounds are chained as Pass 2 AuKGenerateEdit nodes.
+      const raw_line_direction = segment_render_block.instruction ||
+                                 current_active_task.script_segment_data.direction ||
+                                 current_active_task.script_segment_data.delivery?.instruction ||
                                  current_active_task.script_segment_data.qwen_style?.rich_emotion || "";
 
-      // WHAT: Extract inline paralinguistic cues and sanitize dialogue text for AuK.
-      // WHY: AuK takes clean spoken text in primary and rich natural language delivery in secondary.
       const paralinguistic_result = extract_and_translate_paralinguistic_cues(phonetically_conditioned_dialogue_text);
       const sanitized_dialogue_text = paralinguistic_result.sanitized_dialogue_text || phonetically_conditioned_dialogue_text;
 
-      const auk_instruction = build_auk_clone_instruction({
+      const is_narrator_segment = String(current_active_task.script_segment_data.type || "").toLowerCase() === "narrator" ||
+        active_speaker_name.toLowerCase() === "narrator";
+
+      const auk_plan = build_auk_two_pass_plan({
+        raw_dialogue_text: phonetically_conditioned_dialogue_text,
+        sanitized_dialogue_text,
+        emotion: active_emotional_state || "neutral",
+        auk08_emotion: current_active_task.script_segment_data.auk08_emotion || "",
+        is_whisper: Boolean(current_active_task.script_segment_data.is_whisper),
+        is_narrator: is_narrator_segment,
         direction: raw_line_direction,
         director_note: raw_director_note,
-        emotion: active_emotional_state || "neutral",
-        intensity_value: adjusted_intensity,
-        expression: raw_expression,
-        intent: raw_segment_intent,
-        inject_breath: inject_breath_flag,
-        dialogue_text: sanitized_dialogue_text,
-        additional_cues: paralinguistic_result.descriptive_performance_cues
+        max_chunk_seconds: 18.0
       });
 
-      // WHAT: Estimating duration from word count or explicit gen_seconds hint via pure calculator.
-      // WHY: AuK accepts an explicit generation duration hint to ensure correct speech cadence.
-      //      ComfyUI AuK docs require reference + generated audio to fit within 30 seconds total.
-      const estimated_seconds = compute_speech_duration_seconds({
-        target_dialogue_text: sanitized_dialogue_text,
-        explicit_generation_seconds: segment_render_block.gen_seconds
+      // WHAT: Resolving the character reference audio clip via the shared lookup helper.
+      const resolved_reference_audio_file_path = resolve_character_reference_audio_path({
+        segment_render_block,
+        global_character_mapping,
+        cell_override_mapping,
+        workspace_directory_path: current_active_task.workspace_directory_path,
+        project_name: current_active_task.project_name,
+        active_speaker_name
       });
 
-      if (comfyui_workflow_nodes_payload["3"]) {
-        comfyui_workflow_nodes_payload["3"].inputs.task = "Zero-Shot TTS (Voice Clone)";
-        comfyui_workflow_nodes_payload["3"].inputs.primary = sanitized_dialogue_text;
-        comfyui_workflow_nodes_payload["3"].inputs.secondary = auk_instruction;
-        comfyui_workflow_nodes_payload["3"].inputs.seed = active_seed_value;
-        comfyui_workflow_nodes_payload["3"].inputs.generation_seconds = estimated_seconds;
-        comfyui_workflow_nodes_payload["3"].inputs.duration_mode = segment_render_block.gen_seconds ? "Custom Duration (Seconds)" : "Auto Estimate (TTS Recommended)";
-      }
-
-      // WHAT: Resolving the character reference audio clip.
-      // Checks segment.render.reference_audio -> character voice object -> master anchor WAV -> references subfolder.
-      let resolved_reference_audio_file_path = segment_render_block.reference_audio ||
-                                              global_character_mapping.voice?.reference_audio ||
-                                              cell_override_mapping.referenceAudioPath || 
-                                              cell_override_mapping.reference_audio_path || 
-                                              global_character_mapping.anchorFilePath ||
-                                              global_character_mapping.referenceAudioPath || 
-                                              global_character_mapping.reference_audio_path;
-
-      if (!resolved_reference_audio_file_path || !filesystem_library.existsSync(resolved_reference_audio_file_path)) {
-        const standardized_speaker_name = active_speaker_name.toLowerCase().replace(/\s+/g, "_");
-        const potential_anchor_paths = [
-          path_library.join(current_active_task.workspace_directory_path, current_active_task.project_name, "audio", "anchors", `${standardized_speaker_name}_anchor.wav`),
-          path_library.join(current_active_task.workspace_directory_path, current_active_task.project_name, "audio", "anchors", `character_voice_${standardized_speaker_name}.wav`),
-          path_library.join(current_active_task.workspace_directory_path, current_active_task.project_name, "audio", "anchors", `${standardized_speaker_name}_master.wav`)
-        ];
-        // WHAT: Checking standard master anchor file locations in priority order.
-        // WHY: Looks for character-specific master anchor WAVs generated during initial VoiceDesign bake.
-        for (let path_index = 0; path_index < potential_anchor_paths.length; path_index++) {
-          const candidate_anchor_file_path = potential_anchor_paths[path_index];
-          if (filesystem_library.existsSync(candidate_anchor_file_path)) {
-            resolved_reference_audio_file_path = candidate_anchor_file_path;
-            break;
-          }
-        }
-
-        if (!resolved_reference_audio_file_path) {
-          const references_subfolder_path = path_library.join(
-            current_active_task.workspace_directory_path,
-            current_active_task.project_name,
-            "audio",
-            "references",
-            standardized_speaker_name
-          );
-          if (filesystem_library.existsSync(references_subfolder_path)) {
-            const available_reference_files = filesystem_library.readdirSync(references_subfolder_path);
-            const matching_audio_filename = available_reference_files.find(filename_candidate =>
-              filename_candidate.endsWith(".wav") || filename_candidate.endsWith(".mp3") || filename_candidate.endsWith(".flac")
-            );
-            if (matching_audio_filename) {
-              resolved_reference_audio_file_path = path_library.join(references_subfolder_path, matching_audio_filename);
-            }
-          }
-        }
-      }
-
-      if (resolved_reference_audio_file_path && filesystem_library.existsSync(resolved_reference_audio_file_path)) {
+      if (resolved_reference_audio_file_path) {
         const reference_file_extension = path_library.extname(resolved_reference_audio_file_path) || ".wav";
-        const unique_staging_audio_filename = `auk_ref_${Date.now()}${reference_file_extension}`;
+        const unique_staging_stem = `auk_ref_${Date.now()}`;
         const comfyui_resolved_base_directory = resolve_comfyui_base_directory();
-        const absolute_staging_path = path_library.join(comfyui_resolved_base_directory, "input", unique_staging_audio_filename);
+        const comfyui_input_dir = path_library.join(comfyui_resolved_base_directory, "input");
+        const wav_staging_path = path_library.join(comfyui_input_dir, `${unique_staging_stem}.wav`);
+        const fallback_staging_path = path_library.join(comfyui_input_dir, `${unique_staging_stem}${reference_file_extension}`);
 
-        const comfyui_input_parent_directory = path_library.dirname(absolute_staging_path);
-        if (!filesystem_library.existsSync(comfyui_input_parent_directory)) {
-          filesystem_library.mkdirSync(comfyui_input_parent_directory, { recursive: true });
+        if (!filesystem_library.existsSync(comfyui_input_dir)) {
+          filesystem_library.mkdirSync(comfyui_input_dir, { recursive: true });
         }
-        filesystem_library.copyFileSync(resolved_reference_audio_file_path, absolute_staging_path);
-        staged_temporary_reference_audio_absolute_path = absolute_staging_path;
+        const staged_ref_info = await stage_trimmed_auk_reference_audio(
+          resolved_reference_audio_file_path,
+          wav_staging_path,
+          fallback_staging_path,
+          6.0
+        );
+        staged_temporary_reference_audio_absolute_path = staged_ref_info.staged_path;
 
         if (comfyui_workflow_nodes_payload["2"]) {
-          comfyui_workflow_nodes_payload["2"].inputs.audio = unique_staging_audio_filename;
+          comfyui_workflow_nodes_payload["2"].inputs.audio = staged_ref_info.staged_filename;
         }
       } else {
         throw new Error(`AuK Voice Clone requires a reference audio file. Please load a voice audio file for character "${active_speaker_name}" first.`);
       }
 
+      const chunks_to_render = auk_plan.chunks.length > 0 ? auk_plan.chunks : [sanitized_dialogue_text];
+      const explicit_gen_seconds = chunks_to_render.length === 1 && typeof segment_render_block.gen_seconds === "number" && segment_render_block.gen_seconds > 0
+        ? segment_render_block.gen_seconds
+        : null;
+
+      auk_chunk_workflows = chunks_to_render.map((chunk_text, chunk_idx) =>
+        build_auk_chained_workflow_graph(
+          comfyui_workflow_nodes_payload,
+          chunk_text,
+          select_auk_pass2_steps_for_chunk(auk_plan.pass2_steps, chunk_idx, chunks_to_render.length),
+          active_seed_value + chunk_idx,
+          explicit_gen_seconds
+        )
+      );
+      comfyui_workflow_nodes_payload = auk_chunk_workflows[0];
+
     } else if (active_workflow_type === "auk_instruct_tts" || active_workflow_type === "auk_instruct") {
       save_node_id_string = "4";
+
+      const raw_line_direction = (
+        segment_render_block.instruction ||
+        current_active_task.script_segment_data.direction ||
+        current_active_task.script_segment_data.delivery?.instruction ||
+        current_active_task.script_segment_data.qwen_style?.rich_emotion ||
+        ""
+      ).trim();
 
       const raw_auk_design_instruction = cell_override_mapping.designPrompt ||
         global_character_mapping.designPrompt ||
@@ -1139,61 +1484,41 @@ async function execute_sequential_generation_queue(getMainWindow) {
         auk_design_secondary_instruction += ` Delivered ${paralinguistic_result.descriptive_performance_cues.join(", ")}.`;
       }
 
-      if (comfyui_workflow_nodes_payload["2"]) {
-        comfyui_workflow_nodes_payload["2"].inputs.task = "Instruct TTS (Description)";
-        comfyui_workflow_nodes_payload["2"].inputs.primary = sanitized_dialogue_text;
-        comfyui_workflow_nodes_payload["2"].inputs.secondary = auk_design_secondary_instruction;
-        comfyui_workflow_nodes_payload["2"].inputs.seed = active_seed_value;
-        comfyui_workflow_nodes_payload["2"].inputs.duration_mode = "Auto Estimate (TTS Recommended)";
-      }
+      const instruct_chunks = split_text_for_auk_30s_budget(sanitized_dialogue_text, 22.0);
+      const safe_instruct_chunks = instruct_chunks.length > 0 ? instruct_chunks : [sanitized_dialogue_text];
+      const has_explicit_gen_seconds = safe_instruct_chunks.length === 1 && typeof segment_render_block.gen_seconds === "number" && segment_render_block.gen_seconds > 0;
+
+      auk_chunk_workflows = safe_instruct_chunks.map((chunk_text, chunk_idx) => {
+        const cloned_instruct_graph = structuredClone(comfyui_workflow_nodes_payload);
+        if (cloned_instruct_graph["2"] && cloned_instruct_graph["2"].inputs) {
+          cloned_instruct_graph["2"].inputs.task = "Instruct TTS (Description)";
+          cloned_instruct_graph["2"].inputs.primary = chunk_text;
+          cloned_instruct_graph["2"].inputs.secondary = auk_design_secondary_instruction;
+          cloned_instruct_graph["2"].inputs.seed = active_seed_value + chunk_idx;
+          cloned_instruct_graph["2"].inputs.generation_seconds = has_explicit_gen_seconds
+            ? segment_render_block.gen_seconds
+            : estimate_auk_tts_seconds(chunk_text);
+          cloned_instruct_graph["2"].inputs.duration_mode = has_explicit_gen_seconds
+            ? "Manual Duration"
+            : "Auto Estimate (TTS Recommended)";
+        }
+        return cloned_instruct_graph;
+      });
+      comfyui_workflow_nodes_payload = auk_chunk_workflows[0];
     } else if (active_workflow_type === "drama3_voice_clone") {
       save_node_id_string = "8";
 
-      // WHAT: Resolving reference audio clip for Drama 3 Voice Clone.
-      let resolved_reference_audio_file_path = segment_render_block.reference_audio ||
-                                              global_character_mapping.voice?.reference_audio ||
-                                              cell_override_mapping.referenceAudioPath || 
-                                              cell_override_mapping.reference_audio_path || 
-                                              global_character_mapping.anchorFilePath ||
-                                              global_character_mapping.referenceAudioPath || 
-                                              global_character_mapping.reference_audio_path;
+      // WHAT: Resolving reference audio clip for Drama 3 Voice Clone via shared lookup helper.
+      const resolved_reference_audio_file_path = resolve_character_reference_audio_path({
+        segment_render_block,
+        global_character_mapping,
+        cell_override_mapping,
+        workspace_directory_path: current_active_task.workspace_directory_path,
+        project_name: current_active_task.project_name,
+        active_speaker_name
+      });
 
-      if (!resolved_reference_audio_file_path || !filesystem_library.existsSync(resolved_reference_audio_file_path)) {
-        const standardized_speaker_name = active_speaker_name.toLowerCase().replace(/\s+/g, "_");
-        const potential_anchor_paths = [
-          path_library.join(current_active_task.workspace_directory_path, current_active_task.project_name, "audio", "anchors", `${standardized_speaker_name}_anchor.wav`),
-          path_library.join(current_active_task.workspace_directory_path, current_active_task.project_name, "audio", "anchors", `character_voice_${standardized_speaker_name}.wav`),
-          path_library.join(current_active_task.workspace_directory_path, current_active_task.project_name, "audio", "anchors", `${standardized_speaker_name}_master.wav`)
-        ];
-        for (let path_index = 0; path_index < potential_anchor_paths.length; path_index++) {
-          const candidate_anchor_file_path = potential_anchor_paths[path_index];
-          if (filesystem_library.existsSync(candidate_anchor_file_path)) {
-            resolved_reference_audio_file_path = candidate_anchor_file_path;
-            break;
-          }
-        }
-
-        if (!resolved_reference_audio_file_path) {
-          const references_subfolder_path = path_library.join(
-            current_active_task.workspace_directory_path,
-            current_active_task.project_name,
-            "audio",
-            "references",
-            standardized_speaker_name
-          );
-          if (filesystem_library.existsSync(references_subfolder_path)) {
-            const available_reference_files = filesystem_library.readdirSync(references_subfolder_path);
-            const matching_audio_filename = available_reference_files.find(filename_candidate =>
-              filename_candidate.endsWith(".wav") || filename_candidate.endsWith(".mp3") || filename_candidate.endsWith(".flac")
-            );
-            if (matching_audio_filename) {
-              resolved_reference_audio_file_path = path_library.join(references_subfolder_path, matching_audio_filename);
-            }
-          }
-        }
-      }
-
-      if (resolved_reference_audio_file_path && filesystem_library.existsSync(resolved_reference_audio_file_path)) {
+      if (resolved_reference_audio_file_path) {
         const reference_file_extension = path_library.extname(resolved_reference_audio_file_path) || ".wav";
         const unique_staging_audio_filename = `drama3_ref_${Date.now()}${reference_file_extension}`;
         const comfyui_resolved_base_directory = resolve_comfyui_base_directory();
@@ -1213,11 +1538,18 @@ async function execute_sequential_generation_queue(getMainWindow) {
         throw new Error(`Drama 3 Voice Clone requires a reference audio file. Please load a voice audio file for character "${active_speaker_name}" first.`);
       }
 
-      if (comfyui_workflow_nodes_payload["6"]) {
+      if (comfyui_workflow_nodes_payload["2"] && comfyui_workflow_nodes_payload["2"].inputs && typeof comfyui_workflow_nodes_payload["2"].inputs.pin_experts !== "boolean") {
+        comfyui_workflow_nodes_payload["2"].inputs.pin_experts = false;
+      }
+
+      if (comfyui_workflow_nodes_payload["6"] && comfyui_workflow_nodes_payload["6"].inputs) {
         comfyui_workflow_nodes_payload["6"].inputs.text = phonetically_conditioned_dialogue_text;
         comfyui_workflow_nodes_payload["6"].inputs.seed = active_seed_value;
         comfyui_workflow_nodes_payload["6"].inputs.split_long_text = true;
         comfyui_workflow_nodes_payload["6"].inputs.speakers = "one take per line";
+        if (typeof comfyui_workflow_nodes_payload["6"].inputs.voice_guidance !== "number") {
+          comfyui_workflow_nodes_payload["6"].inputs.voice_guidance = 0.0;
+        }
         if (typeof cell_override_mapping.temperature === "number") {
           comfyui_workflow_nodes_payload["6"].inputs.temperature = cell_override_mapping.temperature;
         }
@@ -1235,11 +1567,18 @@ async function execute_sequential_generation_queue(getMainWindow) {
     } else if (active_workflow_type === "drama3_tts") {
       save_node_id_string = "6";
 
+      if (comfyui_workflow_nodes_payload["2"] && typeof comfyui_workflow_nodes_payload["2"].inputs.pin_experts !== "boolean") {
+        comfyui_workflow_nodes_payload["2"].inputs.pin_experts = false;
+      }
+
       if (comfyui_workflow_nodes_payload["4"]) {
         comfyui_workflow_nodes_payload["4"].inputs.text = phonetically_conditioned_dialogue_text;
         comfyui_workflow_nodes_payload["4"].inputs.seed = active_seed_value;
         comfyui_workflow_nodes_payload["4"].inputs.split_long_text = true;
         comfyui_workflow_nodes_payload["4"].inputs.speakers = "one take per line";
+        if (typeof comfyui_workflow_nodes_payload["4"].inputs.voice_guidance !== "number") {
+          comfyui_workflow_nodes_payload["4"].inputs.voice_guidance = 0.0;
+        }
         if (typeof cell_override_mapping.temperature === "number") {
           comfyui_workflow_nodes_payload["4"].inputs.temperature = cell_override_mapping.temperature;
         }
@@ -1255,79 +1594,100 @@ async function execute_sequential_generation_queue(getMainWindow) {
       }
     }
 
-    if (comfyui_workflow_nodes_payload[save_node_id_string]) {
-      comfyui_workflow_nodes_payload[save_node_id_string].inputs.filename_prefix = `take/${target_file_prefix_label}_${segment_index_position}_take_${target_take_number}`;
-    }
+    const comfyui_resolved_base_directory = resolve_comfyui_base_directory();
+    const base_filename_prefix = `take/${target_file_prefix_label}_${segment_index_position}_take_${target_take_number}`;
+    const workflows_to_execute = Array.isArray(auk_chunk_workflows) && auk_chunk_workflows.length > 1
+      ? auk_chunk_workflows
+      : [comfyui_workflow_nodes_payload];
 
-    const comfyui_response = await dispatch_http_post_request(`${current_active_task.comfyui_api_url_address}/prompt`, { prompt: comfyui_workflow_nodes_payload });
-    const prompt_execution_id = comfyui_response.prompt_id;
+    let raw_synthesized_audio_path = "";
+    let temp_concatenated_chunk_file_path = null;
+    const executed_chunk_paths = [];
 
-    let rendering_is_active = true;
-    let check_iterations_limit = 0;
+    const emit_comfyui_step_progress = (progress_event) => {
+      if (is_current_generation_cancelled()) return;
+      notify_renderer({
+        index_position: segment_index_position,
+        status: "processing",
+        is_directorial: current_active_task.is_directorial_segment_flag ? true : false,
+        progress_percent: progress_event.percent_complete,
+        message: `Synthesizing (${progress_event.percent_complete}% · step ${progress_event.current_step}/${progress_event.total_steps})...`
+      });
+    };
 
-    while (rendering_is_active && check_iterations_limit < 600) {
-      const adaptive_poll_delay_ms = compute_adaptive_poll_interval_ms(check_iterations_limit);
-      await new Promise((resolve_delay) => setTimeout(resolve_delay, adaptive_poll_delay_ms));
-      
-      const queue_status_payload = await fetch_comfyui_queue_history(current_active_task.comfyui_api_url_address, prompt_execution_id);
-      if (queue_status_payload && queue_status_payload[prompt_execution_id]) {
-        rendering_is_active = false;
-        
-        const comfyui_history_entry = queue_status_payload[prompt_execution_id];
-        let target_output_node_entry = comfyui_history_entry.outputs ? comfyui_history_entry.outputs[save_node_id_string] : null;
-        if (!target_output_node_entry || !target_output_node_entry.audio || target_output_node_entry.audio.length === 0) {
-          for (const output_node_identifier of Object.keys(comfyui_history_entry.outputs || {})) {
-            const candidate_output_node = comfyui_history_entry.outputs[output_node_identifier];
-            if (candidate_output_node && candidate_output_node.audio && candidate_output_node.audio.length > 0) {
-              target_output_node_entry = candidate_output_node;
-              break;
-            }
+    try {
+      if (workflows_to_execute.length > 1) {
+        for (let chunk_idx = 0; chunk_idx < workflows_to_execute.length; chunk_idx++) {
+          const chunk_prefix = `${base_filename_prefix}_chunk_${chunk_idx}`;
+          const chunk_audio_path = await execute_single_comfyui_prompt_and_get_audio_path(
+            current_active_task.comfyui_api_url_address,
+            workflows_to_execute[chunk_idx],
+            save_node_id_string,
+            chunk_prefix,
+            comfyui_resolved_base_directory,
+            is_current_generation_cancelled,
+            emit_comfyui_step_progress
+          );
+          executed_chunk_paths.push(chunk_audio_path);
+        }
+
+        if (is_current_generation_cancelled()) {
+          return;
+        }
+
+        temp_concatenated_chunk_file_path = path_library.join(
+          take_destination_subfolder_path,
+          `take_${target_take_number}.chunks_${Date.now()}.tmp.flac`
+        );
+        await concatenate_audio_chunks_ffmpeg(executed_chunk_paths, temp_concatenated_chunk_file_path);
+        raw_synthesized_audio_path = temp_concatenated_chunk_file_path;
+      } else {
+        raw_synthesized_audio_path = await execute_single_comfyui_prompt_and_get_audio_path(
+          current_active_task.comfyui_api_url_address,
+          workflows_to_execute[0],
+          save_node_id_string,
+          base_filename_prefix,
+          comfyui_resolved_base_directory,
+          is_current_generation_cancelled,
+          emit_comfyui_step_progress
+        );
+      }
+
+      if (is_current_generation_cancelled()) {
+        return;
+      }
+
+      const actual_rendered_extension = temp_concatenated_chunk_file_path
+        ? ".flac"
+        : (path_library.extname(raw_synthesized_audio_path) || ".flac");
+      destination_audio_file_path = path_library.join(
+        take_destination_subfolder_path,
+        `take_${target_take_number}${actual_rendered_extension}`
+      );
+
+      // WHAT: Apply Line Inspector micro-pacing silence padding (pre-pause & post-pause).
+      // WHY: Inserts millisecond-precise lead-in silence and trailing silence directly onto the audio track.
+      await apply_audio_pacing_padding(
+        raw_synthesized_audio_path,
+        destination_audio_file_path,
+        pre_pause_ms,
+        post_pause_ms
+      );
+
+      // WHAT: Storing newly synthesized take in project content cache.
+      // WHY: Enables instant restoration on subsequent runs with matching parameters.
+      store_audio_take_in_cache(audio_cache_directory_path, take_content_hash_string, destination_audio_file_path);
+    } finally {
+      if (temp_concatenated_chunk_file_path && filesystem_library.existsSync(temp_concatenated_chunk_file_path)) {
+        try { filesystem_library.unlinkSync(temp_concatenated_chunk_file_path); } catch (_) {}
+      }
+      if (workflows_to_execute.length > 1) {
+        for (const chunk_out of executed_chunk_paths) {
+          if (chunk_out && filesystem_library.existsSync(chunk_out)) {
+            try { filesystem_library.unlinkSync(chunk_out); } catch (_) {}
           }
         }
-
-        if (!target_output_node_entry || !target_output_node_entry.audio || target_output_node_entry.audio.length === 0) {
-          throw new Error(`ComfyUI workflow finished but no audio output was found for execution ${prompt_execution_id}.`);
-        }
-        
-        const audio_output_entry = target_output_node_entry.audio[0];
-        const relative_rendered_audio_path = path_library.join(
-          audio_output_entry.subfolder || "",
-          audio_output_entry.filename
-        );
-
-        const comfyui_resolved_base_directory = resolve_comfyui_base_directory();
-        const absolute_comfyui_output_wav_path = path_library.join(
-          comfyui_resolved_base_directory, "output", relative_rendered_audio_path
-        );
-
-        if (filesystem_library.existsSync(absolute_comfyui_output_wav_path)) {
-          const actual_rendered_extension = path_library.extname(relative_rendered_audio_path);
-          destination_audio_file_path = path_library.join(
-            take_destination_subfolder_path,
-            `take_${target_take_number}${actual_rendered_extension}`
-          );
-
-          // WHAT: Apply Line Inspector micro-pacing silence padding (pre-pause & post-pause).
-          // WHY: Inserts millisecond-precise lead-in silence and trailing silence directly onto the audio track.
-          await apply_audio_pacing_padding(
-            absolute_comfyui_output_wav_path,
-            destination_audio_file_path,
-            pre_pause_ms,
-            post_pause_ms
-          );
-
-          // WHAT: Storing newly synthesized take in project content cache.
-          // WHY: Enables instant restoration on subsequent runs with matching parameters.
-          store_audio_take_in_cache(audio_cache_directory_path, take_content_hash_string, destination_audio_file_path);
-        } else {
-          throw new Error(`Synthesized file was not found in ComfyUI output at: ${absolute_comfyui_output_wav_path}`);
-        }
       }
-      check_iterations_limit++;
-    }
-
-    if (rendering_is_active) {
-      throw new Error("ComfyUI synthesis timed out.");
     }
 
     notify_renderer({
@@ -1340,6 +1700,10 @@ async function execute_sequential_generation_queue(getMainWindow) {
     });
 
   } catch (synthesis_failure_exception) {
+    if (is_current_generation_cancelled() || (synthesis_failure_exception && synthesis_failure_exception.is_queue_cancelled)) {
+      console.log("[Queue Control] Active synthesis task exited cleanly after queue stop/reset.");
+      return;
+    }
     console.error("Queue item synthesis failed.", synthesis_failure_exception);
     notify_renderer({
       index_position: current_active_task.script_segment_data.index_position,
@@ -1356,7 +1720,12 @@ async function execute_sequential_generation_queue(getMainWindow) {
       }
     }
 
-    execute_sequential_generation_queue(getMainWindow);
+    // WHAT: Only clear active summary and advance the queue when this worker still owns the current generation.
+    // WHY:  Prevents a cancelled worker from wiping a newly started job or spawning duplicate queue loops.
+    if (!is_current_generation_cancelled()) {
+      current_active_queue_task_summary = null;
+      execute_sequential_generation_queue(getMainWindow);
+    }
   }
 }
 
@@ -1427,6 +1796,7 @@ function register_audio_queue_handlers(ipcMain, getMainWindow) {
     const { workspace_directory_path, project_name, script_segment_data, voice_configuration_mapping, comfyui_api_url_address, take_number } = request_arguments;
 
     const task_item_descriptor = {
+      task_id: create_queue_task_id(),
       workspace_directory_path: workspace_directory_path,
       project_name: project_name,
       script_segment_data: script_segment_data,
@@ -1437,11 +1807,11 @@ function register_audio_queue_handlers(ipcMain, getMainWindow) {
 
     audio_generation_task_queue.push(task_item_descriptor);
 
-    if (!audio_generation_queue_is_processing) {
+    if (!audio_generation_queue_is_processing && !audio_generation_queue_is_paused) {
       execute_sequential_generation_queue(getMainWindow);
     }
 
-    return { queued: true, queueLength: audio_generation_task_queue.length };
+    return { queued: true, task_id: task_item_descriptor.task_id, queueLength: audio_generation_task_queue.length };
   });
 
   // WHAT: Registering the Directorial Speech Synthesis Enqueuer IPC handler.
@@ -1449,6 +1819,7 @@ function register_audio_queue_handlers(ipcMain, getMainWindow) {
     const { workspace_directory_path, project_name, script_segment_data, voice_configuration_mapping, comfyui_api_url_address, take_number } = request_arguments;
 
     const task_item_descriptor = {
+      task_id: create_queue_task_id(),
       workspace_directory_path: workspace_directory_path,
       project_name: project_name,
       script_segment_data: script_segment_data,
@@ -1460,31 +1831,104 @@ function register_audio_queue_handlers(ipcMain, getMainWindow) {
 
     audio_generation_task_queue.push(task_item_descriptor);
 
-    if (!audio_generation_queue_is_processing) {
+    if (!audio_generation_queue_is_processing && !audio_generation_queue_is_paused) {
       execute_sequential_generation_queue(getMainWindow);
     }
 
-    return { queued: true, queueLength: audio_generation_task_queue.length };
+    return { queued: true, task_id: task_item_descriptor.task_id, queueLength: audio_generation_task_queue.length };
   });
 
   // WHAT: Retrieves the current status and length of the background audio synthesis queue.
   ipcMain.handle("audio:get-queue-status", async () => {
     return {
       is_processing: audio_generation_queue_is_processing,
+      is_paused: audio_generation_queue_is_paused,
+      current_task: current_active_queue_task_summary,
       queue_length: audio_generation_task_queue.length,
       active_items: audio_generation_task_queue.map(task => ({
+        task_id: task.task_id,
         index: task.script_segment_data.index_position,
-        speaker: task.script_segment_data.speaker,
+        speaker: task.script_segment_data.speaker || "Unknown",
+        text_preview: String(task.script_segment_data.text || "").slice(0, 75),
+        take_number: task.take_number || 1,
         is_directorial: task.is_directorial_segment_flag ? true : false
       }))
     };
   });
 
+  // WHAT: Pauses sequential queue dispatch after the currently running ComfyUI job finishes.
+  ipcMain.handle("audio:pause-queue", async () => {
+    audio_generation_queue_is_paused = true;
+    return { success: true, is_paused: true, queue_length: audio_generation_task_queue.length };
+  });
+
+  // WHAT: Resumes sequential queue dispatch for any pending items.
+  ipcMain.handle("audio:resume-queue", async () => {
+    audio_generation_queue_is_paused = false;
+    if (!audio_generation_queue_is_processing && audio_generation_task_queue.length > 0) {
+      execute_sequential_generation_queue(getMainWindow);
+    }
+    return { success: true, is_paused: false, queue_length: audio_generation_task_queue.length };
+  });
+
+  // WHAT: Removes a single pending item from the audio generation queue by task_id or index.
+  ipcMain.handle("audio:remove-queue-item", async (ipc_event_context, request_arguments = {}) => {
+    const { task_id, index_position } = request_arguments;
+    const before_count = audio_generation_task_queue.length;
+    audio_generation_task_queue = audio_generation_task_queue.filter((task) => {
+      // WHAT: Matches strictly by task_id whenever supplied so other takes of the same line are preserved.
+      if (task_id) {
+        return task.task_id !== task_id;
+      }
+      if (index_position !== undefined) {
+        return task.script_segment_data.index_position !== index_position;
+      }
+      return true;
+    });
+    return {
+      success: true,
+      removedCount: before_count - audio_generation_task_queue.length,
+      queue_length: audio_generation_task_queue.length
+    };
+  });
+
+  // WHAT: Interrupts the active ComfyUI GPU job and clears all pending queue entries.
+  ipcMain.handle("audio:stop-and-clear-queue", async (ipc_event_context, request_arguments = {}) => {
+    const { comfyui_api_url_address, workspace_directory_path, project_name, interrupt_only } = request_arguments;
+    const target_endpoint = comfyui_api_url_address ||
+      (current_active_queue_task_summary && current_active_queue_task_summary.comfyui_api_url_address) ||
+      last_known_comfyui_endpoint_url;
+
+    if (!interrupt_only) {
+      audio_generation_queue_generation_id += 1;
+      audio_generation_task_queue = [];
+      audio_generation_queue_is_paused = false;
+      audio_generation_queue_is_processing = false;
+      current_active_queue_task_summary = null;
+      consecutive_drama3_generation_count = 0;
+      last_executed_workflow_family = null;
+      if (workspace_directory_path && project_name) {
+        persist_queue_state_to_disk(workspace_directory_path, project_name, []);
+      }
+    }
+
+    await interrupt_comfyui_active_prompt(target_endpoint);
+
+    if (!interrupt_only) {
+      await release_comfyui_vram(target_endpoint);
+    }
+
+    return { success: true, queue_length: audio_generation_task_queue.length };
+  });
+
   // WHAT: Forcefully clears the background synthesis queue and resets processing flags.
   ipcMain.handle("audio:reset-queue", async (ipc_event_context, request_arguments = {}) => {
     const { workspace_directory_path, project_name } = request_arguments;
+    audio_generation_queue_generation_id += 1;
     audio_generation_task_queue = [];
+    audio_generation_queue_is_paused = false;
     audio_generation_queue_is_processing = false;
+    current_active_queue_task_summary = null;
     consecutive_drama3_generation_count = 0;
     last_executed_workflow_family = null;
     if (workspace_directory_path && project_name) {
@@ -1502,7 +1946,7 @@ function register_audio_queue_handlers(ipcMain, getMainWindow) {
     const restored_tasks = load_persisted_queue_state(workspace_directory_path, project_name);
     if (restored_tasks.length > 0) {
       audio_generation_task_queue = [...audio_generation_task_queue, ...restored_tasks];
-      if (!audio_generation_queue_is_processing) {
+      if (!audio_generation_queue_is_processing && !audio_generation_queue_is_paused) {
         execute_sequential_generation_queue(getMainWindow);
       }
     }
@@ -1744,7 +2188,7 @@ function register_audio_queue_handlers(ipcMain, getMainWindow) {
     try {
       const workflow_template_absolute_path = path_library.join(__dirname, "..", "comfyui_workflows", "QWEN3-TTS-saveCustomVoice_api.json");
       
-      const comfyui_workflow_nodes_payload = get_cloned_workflow_template(workflow_template_absolute_path);
+      let comfyui_workflow_nodes_payload = get_cloned_workflow_template(workflow_template_absolute_path);
       const uuid_string = crypto.randomUUID().substring(0, 8);
       const standardized_character_name_string = character_name.toLowerCase().replace(/\s+/g, "_");
       const standardized_project_name_string = project_name.toLowerCase().replace(/\s+/g, "_");

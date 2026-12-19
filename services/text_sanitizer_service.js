@@ -46,7 +46,7 @@ function sanitize_book_manuscript_text(raw_text = "", options = {}) {
   // 6. Fix soft line breaks (wrap lines that break mid-sentence)
   // If a line does NOT end in punctuation (. ! ? " ' — … : ;) and the next line begins with a lowercase letter or continuation
   if (options.fix_soft_line_breaks !== false) {
-    cleaned = cleaned.replace(/([^\n.!?":;—…])\n([a-z0-9"'])/gi, "$1 $2");
+    cleaned = cleaned.replace(/([^\n.!?"':;—…])\n([a-z0-9"'])/g, "$1 $2");
   }
 
   // 7. Strip trailing spaces per line and collapse 3+ empty lines to 2
@@ -76,11 +76,13 @@ function normalize_british_dialogue_quotes(text = "") {
   if (!text || typeof text !== "string") {
     return "";
   }
-  const APOSTROPHE_PLACEHOLDER = "___APOSTROPHE___";
-  // Protect intra-word apostrophes (e.g. don't, it's, Yay's)
-  let protected_text = text.replace(/([a-zA-Z])'([a-zA-Z])/g, `$1${APOSTROPHE_PLACEHOLDER}$2`);
-  // Protect common leading colloquial apostrophes ('em, 'cause, 'til)
-  protected_text = protected_text.replace(/'(em|cause|til|round|bout)\b/gi, `${APOSTROPHE_PLACEHOLDER}$1`);
+  const APOSTROPHE_PLACEHOLDER = "\uE000APOSTROPHE\uE001";
+  // Protect intra-word apostrophes including chained contractions (e.g. don't, I'd've, rock'n'roll)
+  let protected_text = text.replace(/(?<=[a-zA-Z])'(?=[a-zA-Z])/g, APOSTROPHE_PLACEHOLDER);
+  // Protect plural/trailing possessives (e.g. girls' room, James' coat)
+  protected_text = protected_text.replace(/(?<=[sS])'(?=[\s.,;:!?—)\]}]|$)/g, APOSTROPHE_PLACEHOLDER);
+  // Protect common leading colloquial apostrophes when NOT opening a dialogue quote ('em, 'cause, 'til)
+  protected_text = protected_text.replace(/(?<![\n—(\[{])'(em|cause|til|round|bout)\b/gi, `${APOSTROPHE_PLACEHOLDER}$1`);
   // Convert dialogue quotes: preceded by line start, whitespace, em-dash, bracket/paren
   // and ending with line end, whitespace, em-dash, bracket/paren or punctuation
   protected_text = protected_text.replace(/(^|[\s—(\[{])'([^'\n]+)'(?=[\s—)\]}.,;:!?]|$)/g, '$1"$2"');
@@ -102,8 +104,8 @@ function detect_manuscript_chapters(text = "") {
   const lines = text.split("\n");
   const discovered_chapters = [];
 
-  // Patterns for standard book chapter headings
-  const chapter_regex = /^(?:#+\s*)?(?:(chapter|act|part|prologue|epilogue|scene|book)\b(?:\s+([0-9ivxlcdm]+|[a-z]+))?(?:\s*[:\-—]\s*(.*))?)$/i;
+  // Patterns for standard book chapter headings (avoid matching ordinary prose like "Part of")
+  const chapter_regex = /^(?:#+\s*)?(?:(chapter|act|part|prologue|epilogue|scene|book)\b(?:\s+([0-9ivxlcdm]+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve))?(?:\s*[:\-—]\s*(.*))?)$/i;
 
   let current_chapter = null;
   let accumulated_lines = [];

@@ -16,30 +16,44 @@ const ffmpeg = require("fluent-ffmpeg");
 const ffmpegStatic = require("ffmpeg-static");
 ffmpeg.setFfmpegPath(ffmpegStatic);
 
-// WHAT: Resolves python binary path from environment or standard locations.
-// WHY: Ensures cross-platform compatibility on Windows and POSIX systems.
-function resolve_python_executable_path() {
+// WHAT: Resolves and memoizes the platform Python executable + base flags.
+// WHY:  Avoids spawning synchronous `python --version` probes on every single audio validation call.
+let cached_python_invocation_descriptor = null;
+
+function resolve_python_invocation_descriptor() {
+  if (cached_python_invocation_descriptor) {
+    return cached_python_invocation_descriptor;
+  }
+
   if (process.platform === "win32") {
-    // Check if python is available in PATH
     try {
-      const python_check_buffer = child_process_library.execSync("python --version", { stdio: ["pipe", "pipe", "ignore"] });
+      const python_check_buffer = child_process_library.execFileSync("python", ["--version"], {
+        stdio: ["pipe", "pipe", "ignore"]
+      });
       if (python_check_buffer && python_check_buffer.toString().toLowerCase().includes("python")) {
-        return "python";
+        cached_python_invocation_descriptor = Object.freeze({ command: "python", base_args: Object.freeze([]) });
+        return cached_python_invocation_descriptor;
       }
     } catch {
-      // Fallback check for py launcher
       try {
-        const py_launcher_buffer = child_process_library.execSync("py -3 --version", { stdio: ["pipe", "pipe", "ignore"] });
+        const py_launcher_buffer = child_process_library.execFileSync("py", ["-3", "--version"], {
+          stdio: ["pipe", "pipe", "ignore"]
+        });
         if (py_launcher_buffer && py_launcher_buffer.toString().toLowerCase().includes("python")) {
-          return "py -3";
+          cached_python_invocation_descriptor = Object.freeze({ command: "py", base_args: Object.freeze(["-3"]) });
+          return cached_python_invocation_descriptor;
         }
       } catch {
-        return "python";
+        cached_python_invocation_descriptor = Object.freeze({ command: "python", base_args: Object.freeze([]) });
+        return cached_python_invocation_descriptor;
       }
     }
-    return "python";
+    cached_python_invocation_descriptor = Object.freeze({ command: "python", base_args: Object.freeze([]) });
+    return cached_python_invocation_descriptor;
   }
-  return "python3";
+
+  cached_python_invocation_descriptor = Object.freeze({ command: "python3", base_args: Object.freeze([]) });
+  return cached_python_invocation_descriptor;
 }
 
 // WHAT: Normalizes an audio file to 16 kHz mono WAV format required by Whistle.
@@ -74,7 +88,7 @@ async function prepare_audio_for_whistle_analysis(source_audio_file_path) {
 // WHY: Uses child_process with JSON pipes to isolate the Python engine and stream results.
 async function execute_whistle_transcription_and_scoring(normalized_wav_file_path, expected_dialogue_text, options_payload = {}) {
   return new Promise((resolve_validation_promise, reject_validation_promise) => {
-    const python_command = resolve_python_executable_path();
+    const python_invocation_descriptor = resolve_python_invocation_descriptor();
     const validator_script_path = path_library.join(__dirname, "..", "scripts", "whistle_validator.py");
 
     const input_payload = JSON.stringify({
@@ -89,13 +103,12 @@ async function execute_whistle_transcription_and_scoring(normalized_wav_file_pat
 
     const execution_options = {
       cwd: path_library.join(__dirname, ".."),
-      env: Object.assign({}, process.env, { NEEDLE_TELEMETRY: "0" }),
-      maxBuffer: 10 * 1024 * 1024
+      env: Object.assign({}, process.env, { NEEDLE_TELEMETRY: "0" })
     };
 
     const python_child_process = child_process_library.spawn(
-      python_command.split(" ")[0],
-      [...python_command.split(" ").slice(1), validator_script_path],
+      python_invocation_descriptor.command,
+      [...python_invocation_descriptor.base_args, validator_script_path],
       execution_options
     );
 
@@ -180,16 +193,20 @@ async function validate_audio_take_against_text(audio_file_path, expected_dialog
 // WHY: Allows the UI to show an indicator badge and disable/enable validation features gracefully.
 async function check_whistle_engine_availability() {
   return new Promise((resolve_status_promise) => {
-    const python_command = resolve_python_executable_path();
+    const python_invocation_descriptor = resolve_python_invocation_descriptor();
     const validator_script_path = path_library.join(__dirname, "..", "scripts", "whistle_validator.py");
 
     const execution_options = {
       cwd: path_library.join(__dirname, ".."),
-      env: Object.assign({}, process.env, { NEEDLE_TELEMETRY: "0" })
+      env: Object.assign({}, process.env, { NEEDLE_TELEMETRY: "0" }),
+      timeout: 15000
     };
 
-    child_process_library.exec(
-      `${python_command} "${validator_script_path}" --status`,
+    // WHAT: Invoke Python directly via execFile instead of shell-interpolated exec.
+    // WHY:  Prevents shell metacharacters in workspace paths from breaking status checks.
+    child_process_library.execFile(
+      python_invocation_descriptor.command,
+      [...python_invocation_descriptor.base_args, validator_script_path, "--status"],
       execution_options,
       (exec_error, stdout_text) => {
         if (exec_error) {

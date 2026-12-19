@@ -8,6 +8,7 @@
 
 const path_library = require("path");
 const filesystem_library = require("fs");
+const { write_json_file_atomically } = require("./atomic_file_service");
 
 /**
  * WHAT: Validates and normalizes an individual pronunciation replacement entry.
@@ -92,13 +93,10 @@ function compile_lexicon_rules(lexicon_collection) {
     const escaped_target_pattern = escape_regular_expression_characters(current_entry.target_word);
     const regex_flags_string = current_entry.case_sensitive ? "g" : "gi";
 
-    const starts_with_word_char = /^\w/.test(current_entry.target_word);
-    const ends_with_word_char = /\w$/.test(current_entry.target_word);
-    const boundary_prefix = starts_with_word_char ? "\\b" : "";
-    const boundary_suffix = ends_with_word_char ? "\\b" : "";
-
+    // WHAT: Use explicit non-word lookarounds instead of \b so terms starting or ending with
+    //       punctuation (e.g. "Mr.", "Dr.", "C++") enforce proper boundaries without matching inside tokens.
     const compiled_regex = new RegExp(
-      `${boundary_prefix}${escaped_target_pattern}${boundary_suffix}`,
+      `(?<![A-Za-z0-9_])${escaped_target_pattern}(?![A-Za-z0-9_])`,
       regex_flags_string
     );
 
@@ -246,17 +244,13 @@ function save_project_lexicon_to_disk(project_root_directory_path, lexicon_entri
       .map(normalize_lexicon_entry)
       .filter(Boolean);
 
-    const serialized_payload = JSON.stringify(
-      {
-        version: "1.0.0",
-        last_updated_timestamp: Date.now(),
-        entries: sanitized_entries_list
-      },
-      null,
-      2
-    );
+    const lexicon_payload = {
+      version: "1.0.0",
+      last_updated_timestamp: Date.now(),
+      entries: sanitized_entries_list
+    };
 
-    filesystem_library.writeFileSync(lexicon_file_storage_path, serialized_payload, "utf-8");
+    write_json_file_atomically(lexicon_file_storage_path, lexicon_payload, 2);
     return true;
   } catch (file_write_exception) {
     console.error("Failed to save project lexicon to disk:", file_write_exception);

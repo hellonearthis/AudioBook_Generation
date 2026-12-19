@@ -9,11 +9,48 @@
 //      Voice Matrix ensures that characters discovered or locked in Chapter 1
 //      remain identical and consistently attributed in Chapters 2 through 30.
 
+const DEFAULT_READING_WORDS_PER_MINUTE = 150.0;
+
 /**
  * WHAT: Standard regular expression detecting chapter, act, and part headings in raw text.
- * WHY: Supports common authorial conventions (Markdown headings, numbered chapters, Roman numerals).
+ * WHY: Supports common authorial conventions (Markdown headings, numbered chapters, Roman numerals)
+ *      using horizontal whitespace only so subtitles never swallow the opening paragraph.
  */
-const CHAPTER_HEADING_REGEX = /(?:^|\n)(?:#{1,3}\s*)?(?:CHAPTER|Chapter|ACT|Act|PART|Part)\s+([0-9IVXLCDM]+|[A-Za-z]+)(?::?\s*([^\n\r]*))?/g;
+const CHAPTER_HEADING_REGEX = /(?:^|\n)(?:#{1,3}[ \t]*)?(CHAPTER|Chapter|ACT|Act|PART|Part)[ \t]+([0-9]+|[IVXLCDM]+|[Oo]ne|[Tt]wo|[Tt]hree|[Ff]our|[Ff]ive|[Ss]ix|[Ss]even|[Ee]ight|[Nn]ine|[Tt]en|[Ee]leven|[Tt]welve)(?:[ \t]*:[ \t]*([^\n\r]*))?[ \t]*(?=\r?\n|$)/g;
+
+/**
+ * WHAT: Converts simple Roman numerals or numeric strings into an integer chapter number.
+ * WHY:  Prevents "Chapter II" or "Chapter 0" from collapsing to the wrong fallback index.
+ *
+ * @param {string} raw_number_token
+ * @param {number} fallback_ordinal
+ * @returns {number}
+ */
+function parse_chapter_number_token(raw_number_token, fallback_ordinal) {
+  const cleaned_token = String(raw_number_token || "").trim();
+  if (/^[0-9]+$/.test(cleaned_token)) {
+    return parseInt(cleaned_token, 10);
+  }
+  const word_number_map = {
+    one: 1, two: 2, three: 3, four: 4, five: 5, six: 6,
+    seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12
+  };
+  const lowercase_token = cleaned_token.toLowerCase();
+  if (Object.hasOwn(word_number_map, lowercase_token)) {
+    return word_number_map[lowercase_token];
+  }
+  if (/^[IVXLCDM]+$/.test(cleaned_token)) {
+    const roman_values = { I: 1, V: 5, X: 10, L: 50, C: 100, D: 500, M: 1000 };
+    let total_value = 0;
+    for (let idx = 0; idx < cleaned_token.length; idx++) {
+      const current_val = roman_values[cleaned_token[idx]];
+      const next_val = roman_values[cleaned_token[idx + 1]] || 0;
+      total_value += current_val < next_val ? -current_val : current_val;
+    }
+    if (total_value > 0) return total_value;
+  }
+  return fallback_ordinal;
+}
 
 /**
  * WHAT: High-performance, non-allocating word counter for large manuscripts.
@@ -61,18 +98,20 @@ function split_manuscript_into_chapters(raw_manuscript_text) {
         raw_text: clean_text,
         word_count: single_chapter_word_count,
         character_count: clean_text.length,
-        estimated_minutes: Number((single_chapter_word_count / 150.0).toFixed(1))
+        estimated_minutes: Number((single_chapter_word_count / DEFAULT_READING_WORDS_PER_MINUTE).toFixed(1))
       }
     ]);
   }
 
   const chapters_list = [];
+  const used_chapter_ids = new Set();
 
   // Handle prologue / text before first chapter heading
   if (matches[0].index > 0) {
     const prologue_text = clean_text.substring(0, matches[0].index).trim();
     if (prologue_text.length > 50) {
       const prologue_word_count = count_words_in_text(prologue_text);
+      used_chapter_ids.add("chapter_00");
       chapters_list.push({
         chapter_id: "chapter_00",
         chapter_number: 0,
@@ -80,37 +119,48 @@ function split_manuscript_into_chapters(raw_manuscript_text) {
         raw_text: prologue_text,
         word_count: prologue_word_count,
         character_count: prologue_text.length,
-        estimated_minutes: Number((prologue_word_count / 150.0).toFixed(1))
+        estimated_minutes: Number((prologue_word_count / DEFAULT_READING_WORDS_PER_MINUTE).toFixed(1))
       });
     }
   }
 
   for (let idx = 0; idx < matches.length; idx++) {
     const current_match = matches[idx];
-    const chapter_number_string = current_match[1];
-    const optional_subtitle = (current_match[2] || "").trim();
-    const heading_full_text = current_match[0].trim();
+    const heading_keyword = current_match[1];
+    const chapter_number_string = current_match[2];
+    const optional_subtitle = (current_match[3] || "").trim();
 
     const start_offset = current_match.index + current_match[0].length;
     const end_offset = idx + 1 < matches.length ? matches[idx + 1].index : clean_text.length;
 
     const chapter_body_text = clean_text.substring(start_offset, end_offset).trim();
+    const base_heading_label = `${heading_keyword} ${chapter_number_string}`.trim();
     const display_title = optional_subtitle
-      ? `${heading_full_text.replace(/^[#\s]+/, "")}: ${optional_subtitle}`
-      : heading_full_text.replace(/^[#\s]+/, "");
+      ? `${base_heading_label}: ${optional_subtitle}`
+      : base_heading_label;
 
-    const chapter_number = parseInt(chapter_number_string, 10) || (idx + 1);
+    const chapter_number = parse_chapter_number_token(chapter_number_string, idx + 1);
     const pad_num = String(chapter_number).padStart(2, "0");
+    let unique_chapter_id = `chapter_${pad_num}`;
+    if (used_chapter_ids.has(unique_chapter_id)) {
+      let suffix_counter = 2;
+      while (used_chapter_ids.has(`${unique_chapter_id}_${suffix_counter}`)) {
+        suffix_counter++;
+      }
+      unique_chapter_id = `${unique_chapter_id}_${suffix_counter}`;
+    }
+    used_chapter_ids.add(unique_chapter_id);
+
     const chapter_word_count = count_words_in_text(chapter_body_text);
 
     chapters_list.push({
-      chapter_id: `chapter_${pad_num}`,
+      chapter_id: unique_chapter_id,
       chapter_number,
       chapter_title: display_title,
       raw_text: chapter_body_text,
       word_count: chapter_word_count,
       character_count: chapter_body_text.length,
-      estimated_minutes: Number((chapter_word_count / 150.0).toFixed(1))
+      estimated_minutes: Number((chapter_word_count / DEFAULT_READING_WORDS_PER_MINUTE).toFixed(1))
     });
   }
 
@@ -127,18 +177,21 @@ function split_manuscript_into_chapters(raw_manuscript_text) {
  * @returns {Readonly<Object>} Multi-chapter project state with preserved cast continuity.
  */
 function upgrade_project_state_to_multichapter(current_project_state, raw_text_or_chapters) {
-  const existing_voice_mapping = current_project_state.voiceMapping || {};
-  const existing_relationships = current_project_state.relationships || [];
-  const existing_pronunciation = current_project_state.pronunciationDictionary || {};
-  const existing_calibration = current_project_state.calibrationProfiles || {};
+  const safe_project_state = current_project_state && typeof current_project_state === "object"
+    ? current_project_state
+    : {};
+  const existing_voice_mapping = safe_project_state.voiceMapping || {};
+  const existing_relationships = Array.isArray(safe_project_state.relationships) ? safe_project_state.relationships : [];
+  const existing_pronunciation = safe_project_state.pronunciationDictionary || {};
+  const existing_calibration = safe_project_state.calibrationProfiles || {};
 
   let chapters_list = [];
   if (Array.isArray(raw_text_or_chapters)) {
     chapters_list = raw_text_or_chapters;
   } else if (typeof raw_text_or_chapters === "string") {
     chapters_list = split_manuscript_into_chapters(raw_text_or_chapters);
-  } else if (Array.isArray(current_project_state.chapters) && current_project_state.chapters.length > 0) {
-    chapters_list = current_project_state.chapters;
+  } else if (Array.isArray(safe_project_state.chapters) && safe_project_state.chapters.length > 0) {
+    chapters_list = safe_project_state.chapters;
   } else {
     // Default wrap existing single-text project into Chapter 1
     chapters_list = [
@@ -146,18 +199,22 @@ function upgrade_project_state_to_multichapter(current_project_state, raw_text_o
         chapter_id: "chapter_01",
         chapter_number: 1,
         chapter_title: "Chapter 1",
-        raw_text: current_project_state.rawBookText || "",
-        scriptSegments: current_project_state.scriptSegments || [],
-        directorialSegments: current_project_state.directorialSegments || [],
-        word_count: count_words_in_text(current_project_state.rawBookText || "")
+        raw_text: safe_project_state.rawBookText || "",
+        scriptSegments: safe_project_state.scriptSegments || [],
+        directorialSegments: safe_project_state.directorialSegments || [],
+        word_count: count_words_in_text(safe_project_state.rawBookText || "")
       }
     ];
   }
 
-  const active_chapter_id = current_project_state.active_chapter_id || (chapters_list[0] ? chapters_list[0].chapter_id : "chapter_01");
+  const candidate_active_id = safe_project_state.active_chapter_id;
+  const active_chapter_exists = chapters_list.some(chapter => chapter && chapter.chapter_id === candidate_active_id);
+  const active_chapter_id = active_chapter_exists
+    ? candidate_active_id
+    : (chapters_list[0] ? chapters_list[0].chapter_id : "chapter_01");
 
   return Object.freeze({
-    ...current_project_state,
+    ...safe_project_state,
     is_multi_chapter: true,
     active_chapter_id,
     chapters: Object.freeze(chapters_list),
@@ -210,33 +267,50 @@ function save_chapter_segments_to_project(
   project_state,
   chapter_id,
   updated_script_segments,
-  updated_raw_text = null
+  updated_raw_text = null,
+  updated_directorial_segments = null
 ) {
-  if (!project_state || !Array.isArray(project_state.chapters)) {
-    return {
-      ...project_state,
+  const safe_project_state = project_state && typeof project_state === "object" ? project_state : {};
+  const has_updated_raw_text = typeof updated_raw_text === "string";
+  const has_updated_directorial = Array.isArray(updated_directorial_segments);
+
+  if (!Array.isArray(safe_project_state.chapters)) {
+    return Object.freeze({
+      ...safe_project_state,
       scriptSegments: updated_script_segments,
-      rawBookText: updated_raw_text !== null ? updated_raw_text : project_state.rawBookText
-    };
+      directorialSegments: has_updated_directorial ? updated_directorial_segments : safe_project_state.directorialSegments,
+      rawBookText: has_updated_raw_text ? updated_raw_text : safe_project_state.rawBookText
+    });
   }
 
-  const updated_chapters = project_state.chapters.map(chapter => {
-    if (chapter.chapter_id === chapter_id) {
-      return {
+  const updated_chapters = safe_project_state.chapters.map(chapter => {
+    if (chapter && chapter.chapter_id === chapter_id) {
+      const resolved_raw_text = has_updated_raw_text ? updated_raw_text : chapter.raw_text;
+      const resolved_word_count = has_updated_raw_text ? count_words_in_text(resolved_raw_text) : chapter.word_count;
+      return Object.freeze({
         ...chapter,
         scriptSegments: updated_script_segments,
-        raw_text: updated_raw_text !== null ? updated_raw_text : chapter.raw_text,
-        word_count: updated_raw_text !== null ? count_words_in_text(updated_raw_text) : chapter.word_count
-      };
+        directorialSegments: has_updated_directorial ? updated_directorial_segments : (chapter.directorialSegments || []),
+        raw_text: resolved_raw_text,
+        word_count: resolved_word_count,
+        character_count: has_updated_raw_text ? resolved_raw_text.length : chapter.character_count,
+        estimated_minutes: has_updated_raw_text
+          ? Number((resolved_word_count / DEFAULT_READING_WORDS_PER_MINUTE).toFixed(1))
+          : chapter.estimated_minutes
+      });
     }
     return chapter;
   });
 
+  const is_active_chapter = safe_project_state.active_chapter_id === chapter_id;
   return Object.freeze({
-    ...project_state,
+    ...safe_project_state,
     chapters: Object.freeze(updated_chapters),
-    scriptSegments: project_state.active_chapter_id === chapter_id ? updated_script_segments : project_state.scriptSegments,
-    rawBookText: project_state.active_chapter_id === chapter_id && updated_raw_text !== null ? updated_raw_text : project_state.rawBookText
+    scriptSegments: is_active_chapter ? updated_script_segments : safe_project_state.scriptSegments,
+    directorialSegments: is_active_chapter && has_updated_directorial
+      ? updated_directorial_segments
+      : safe_project_state.directorialSegments,
+    rawBookText: is_active_chapter && has_updated_raw_text ? updated_raw_text : safe_project_state.rawBookText
   });
 }
 
@@ -247,7 +321,10 @@ function save_chapter_segments_to_project(
  * @returns {ReadonlyArray<Object>} Continuous array of segments across all chapters with chapter titles.
  */
 function compile_master_book_timeline_segments(project_state) {
-  if (!project_state || !Array.isArray(project_state.chapters)) {
+  if (!project_state || typeof project_state !== "object") {
+    return Object.freeze([]);
+  }
+  if (!Array.isArray(project_state.chapters)) {
     return project_state.scriptSegments || [];
   }
 

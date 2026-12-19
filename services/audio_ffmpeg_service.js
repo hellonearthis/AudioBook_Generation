@@ -21,9 +21,16 @@ ffmpeg.setFfmpegPath(ffmpegStatic);
  * @returns {Array<Array<any>>}
  */
 function chunk_timeline_into_safe_batches(items_list, batch_size = 45) {
+  if (!Array.isArray(items_list) || items_list.length === 0) {
+    return [];
+  }
+  // WHAT: Fall back to default batch size (45) for non-positive or non-finite inputs so callers
+  //       never hit an infinite loop or unexpectedly degrade to 1-clip batches.
+  const parsed_batch_size = Math.floor(Number(batch_size));
+  const safe_batch_size = Number.isFinite(parsed_batch_size) && parsed_batch_size >= 1 ? parsed_batch_size : 45;
   const batches = [];
-  for (let index = 0; index < items_list.length; index += batch_size) {
-    batches.push(items_list.slice(index, index + batch_size));
+  for (let index = 0; index < items_list.length; index += safe_batch_size) {
+    batches.push(items_list.slice(index, index + safe_batch_size));
   }
   return batches;
 }
@@ -230,7 +237,8 @@ function register_audio_ffmpeg_handlers(ipcMain) {
     }
 
     const raw_csv_file_content = filesystem_library.readFileSync(timeline_csv_absolute_path, "utf-8");
-    const csv_content_lines = raw_csv_file_content.split("\n").filter(line_text => line_text.trim().length > 0);
+    // WHAT: Split on CRLF or LF so Windows line endings never leave stray `\r` characters in parsed fields.
+    const csv_content_lines = raw_csv_file_content.split(/\r?\n/).filter(line_text => line_text.trim().length > 0);
 
     const parsed_timeline_marker_objects = [];
     for (let line_index = 1; line_index < csv_content_lines.length; line_index++) {

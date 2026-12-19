@@ -52,12 +52,18 @@ function apply_turn_history_and_domain_heuristics_to_laya_speaker(
   is_first_quote_in_paragraph
 ) {
   const raw_choice = (speaker_answer_object && speaker_answer_object.choice) || "Character";
-  const raw_confidence = typeof (speaker_answer_object && speaker_answer_object.confidence) === "number"
+  const raw_confidence_value = typeof (speaker_answer_object && speaker_answer_object.confidence) === "number" &&
+    Number.isFinite(speaker_answer_object.confidence)
     ? speaker_answer_object.confidence
     : 0.5;
-  const raw_scores = (speaker_answer_object && speaker_answer_object.scores) || {};
+  const raw_confidence = Math.max(0, Math.min(1, raw_confidence_value));
+  const raw_scores = (speaker_answer_object && speaker_answer_object.scores && typeof speaker_answer_object.scores === "object")
+    ? speaker_answer_object.scores
+    : {};
 
-  const active_cast = Array.isArray(cast_names_list) ? cast_names_list.filter((name) => name && name !== "Narrator") : [];
+  const active_cast = Array.isArray(cast_names_list)
+    ? Array.from(new Set(cast_names_list.filter((name) => typeof name === "string" && name && name.toLowerCase() !== "narrator")))
+    : [];
   if (active_cast.length === 0) {
     return Object.freeze({
       choice: raw_choice,
@@ -74,8 +80,10 @@ function apply_turn_history_and_domain_heuristics_to_laya_speaker(
   // 1. Check for explicit adjacent speech tag ("said Maren", "Josh whispered")
   const matched_tag_cast = active_cast.filter((character_name) => {
     const escaped_name = character_name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const leading_boundary = /^\w/.test(character_name) ? "\\b" : "";
+    const trailing_boundary = /\w$/.test(character_name) ? "\\b" : "(?=\\W|$)";
     const tag_regex = new RegExp(
-      `(?:${escaped_name})\\W+(?:\\w+ly\\s+)?(?:${SPEECH_TAG_VERBS_PATTERN})\\b|\\b(?:${SPEECH_TAG_VERBS_PATTERN})\\W+(?:${escaped_name})\\b`,
+      `${leading_boundary}(?:${escaped_name})${trailing_boundary}\\W+(?:\\w+ly\\s+)?(?:${SPEECH_TAG_VERBS_PATTERN})\\b|\\b(?:${SPEECH_TAG_VERBS_PATTERN})\\W+${leading_boundary}(?:${escaped_name})${trailing_boundary}`,
       "i"
     );
     return tag_regex.test(preceding_context) || tag_regex.test(following_context);
@@ -96,12 +104,14 @@ function apply_turn_history_and_domain_heuristics_to_laya_speaker(
     });
   }
 
-  // 2. Initialize working score distribution over active cast
-  const initial_scores = {};
-  const has_explicit_scores = active_cast.some((name) => typeof raw_scores[name] === "number");
+  // 2. Initialize working score distribution over active cast (null-prototype avoids Object.prototype collisions)
+  const initial_scores = Object.create(null);
+  const has_explicit_scores = active_cast.some(
+    (name) => Object.hasOwn(raw_scores, name) && typeof raw_scores[name] === "number" && Number.isFinite(raw_scores[name])
+  );
   if (has_explicit_scores) {
     active_cast.forEach((name) => {
-      initial_scores[name] = Math.max(0, Number(raw_scores[name]) || 0);
+      initial_scores[name] = Object.hasOwn(raw_scores, name) ? Math.max(0, Number(raw_scores[name]) || 0) : 0;
     });
   } else {
     const chosen_in_cast = active_cast.includes(raw_choice);
@@ -112,7 +122,7 @@ function apply_turn_history_and_domain_heuristics_to_laya_speaker(
     });
   }
 
-  const adjusted_scores = { ...initial_scores };
+  const adjusted_scores = Object.assign(Object.create(null), initial_scores);
 
   // 3. Vocative listener penalty (-0.15): direct address inside the quote identifies the listener, not the speaker
   active_cast.forEach((character_name) => {
@@ -136,12 +146,12 @@ function apply_turn_history_and_domain_heuristics_to_laya_speaker(
       previous_speaker_1 &&
       previous_speaker_2 &&
       previous_speaker_1 !== previous_speaker_2 &&
-      adjusted_scores[previous_speaker_2] !== undefined
+      Object.hasOwn(adjusted_scores, previous_speaker_2)
     ) {
       adjusted_scores[previous_speaker_2] += 0.10;
     }
 
-    if (previous_speaker_1 && adjusted_scores[previous_speaker_1] !== undefined) {
+    if (previous_speaker_1 && Object.hasOwn(adjusted_scores, previous_speaker_1)) {
       adjusted_scores[previous_speaker_1] = Math.max(0.01, adjusted_scores[previous_speaker_1] - 0.08);
     }
   }
@@ -184,43 +194,51 @@ function prune_speaker_criteria_for_npu(
   recent_speaker_turns = [],
   maximum_options_ceiling = (typeof process !== "undefined" && process.env && process.env.LAYA_MAX_OPTIONS ? parseInt(process.env.LAYA_MAX_OPTIONS, 10) : 32)
 ) {
-  const all_character_names = Object.keys(all_candidate_criteria || {});
-  if (all_character_names.length <= maximum_options_ceiling) {
-    return all_candidate_criteria || {};
+  const safe_criteria = all_candidate_criteria && typeof all_candidate_criteria === "object" ? all_candidate_criteria : {};
+  const safe_ceiling = Number.isInteger(maximum_options_ceiling) && maximum_options_ceiling > 0 ? maximum_options_ceiling : 32;
+  const all_character_names = Object.keys(safe_criteria);
+  if (all_character_names.length <= safe_ceiling) {
+    return Object.freeze({ ...safe_criteria });
   }
 
   const selected_candidate_names_set = new Set();
 
   // 1. Always retain Narrator
-  if (all_candidate_criteria["Narrator"]) {
+  if (Object.hasOwn(safe_criteria, "Narrator") && safe_criteria["Narrator"]) {
     selected_candidate_names_set.add("Narrator");
   }
 
   // 2. Prioritize recent speakers from turn history
-  for (const recent_speaker_name of recent_speaker_turns) {
-    if (recent_speaker_name && all_candidate_criteria[recent_speaker_name] && selected_candidate_names_set.size < maximum_options_ceiling) {
+  const safe_recent_turns = Array.isArray(recent_speaker_turns) ? recent_speaker_turns : [];
+  for (const recent_speaker_name of safe_recent_turns) {
+    if (
+      typeof recent_speaker_name === "string" &&
+      Object.hasOwn(safe_criteria, recent_speaker_name) &&
+      safe_criteria[recent_speaker_name] &&
+      selected_candidate_names_set.size < safe_ceiling
+    ) {
       selected_candidate_names_set.add(recent_speaker_name);
     }
   }
 
   // 3. Prioritize characters mentioned in the local context
-  const lower_case_context_string = (local_context_text || "").toLowerCase();
+  const lower_case_context_string = String(local_context_text || "").toLowerCase();
   for (const candidate_name of all_character_names) {
-    if (selected_candidate_names_set.size >= maximum_options_ceiling) break;
+    if (selected_candidate_names_set.size >= safe_ceiling) break;
     if (candidate_name !== "Narrator" && lower_case_context_string.includes(candidate_name.toLowerCase())) {
       selected_candidate_names_set.add(candidate_name);
     }
   }
 
-  // 4. Fill remaining slots from the general cast until maximum_options_ceiling is reached
+  // 4. Fill remaining slots from the general cast until safe_ceiling is reached
   for (const candidate_name of all_character_names) {
-    if (selected_candidate_names_set.size >= maximum_options_ceiling) break;
+    if (selected_candidate_names_set.size >= safe_ceiling) break;
     selected_candidate_names_set.add(candidate_name);
   }
 
-  const pruned_criteria_object = {};
+  const pruned_criteria_object = Object.create(null);
   for (const selected_name of selected_candidate_names_set) {
-    pruned_criteria_object[selected_name] = all_candidate_criteria[selected_name];
+    pruned_criteria_object[selected_name] = safe_criteria[selected_name];
   }
 
   return Object.freeze(pruned_criteria_object);

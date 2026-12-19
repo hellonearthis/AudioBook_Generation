@@ -12,6 +12,8 @@
 
 const path_library = require("path");
 const filesystem_library = require("fs");
+const { write_json_file_atomically } = require("./atomic_file_service");
+const { resolve_safe_workspace_path } = require("./path_safety_service");
 
 /**
  * WHAT: Computes comprehensive production efficiency metrics from project screenplay and QC logs.
@@ -41,7 +43,8 @@ function calculate_pipeline_telemetry_metrics(telemetry_payload) {
     human_accepted_without_edit_count = 0,
     total_takes_generated_count = 0,
     defect_counts = {}
-  } = telemetry_payload;
+  } = telemetry_payload || {};
+  const safe_defect_counts = defect_counts && typeof defect_counts === "object" ? defect_counts : {};
 
   const total_hours = total_audio_runtime_seconds > 0 ? (total_audio_runtime_seconds / 3600.0) : 0.0;
 
@@ -71,10 +74,10 @@ function calculate_pipeline_telemetry_metrics(telemetry_payload) {
     : 0.0;
 
   const defect_breakdown = {
-    stt_mismatch: defect_counts.stt_mismatch || 0,
-    timbre_drift: defect_counts.timbre_drift || 0,
-    pacing_anomaly: defect_counts.pacing_anomaly || 0,
-    cross_character_conflict: defect_counts.cross_character_conflict || 0
+    stt_mismatch: safe_defect_counts.stt_mismatch || 0,
+    timbre_drift: safe_defect_counts.timbre_drift || 0,
+    pacing_anomaly: safe_defect_counts.pacing_anomaly || 0,
+    cross_character_conflict: safe_defect_counts.cross_character_conflict || 0
   };
 
   return Object.freeze({
@@ -99,7 +102,7 @@ function calculate_pipeline_telemetry_metrics(telemetry_payload) {
  * @returns {string} Absolute path to telemetry_metrics.json.
  */
 function resolve_pipeline_metrics_file_path(workspace_directory_path, project_name) {
-  return path_library.join(
+  return resolve_safe_workspace_path(
     workspace_directory_path,
     project_name,
     "audio",
@@ -115,11 +118,11 @@ function resolve_pipeline_metrics_file_path(workspace_directory_path, project_na
  * @returns {Object|null}
  */
 function load_pipeline_metrics(workspace_directory_path, project_name) {
-  const metrics_path = resolve_pipeline_metrics_file_path(workspace_directory_path, project_name);
-  if (!filesystem_library.existsSync(metrics_path)) {
-    return null;
-  }
   try {
+    const metrics_path = resolve_pipeline_metrics_file_path(workspace_directory_path, project_name);
+    if (!filesystem_library.existsSync(metrics_path)) {
+      return null;
+    }
     const raw_data = filesystem_library.readFileSync(metrics_path, "utf-8");
     return JSON.parse(raw_data);
   } catch (error) {
@@ -129,7 +132,7 @@ function load_pipeline_metrics(workspace_directory_path, project_name) {
 }
 
 /**
- * WHAT: Saves pipeline telemetry metrics to disk.
+ * WHAT: Saves pipeline telemetry metrics to disk atomically.
  * 
  * @param {string} workspace_directory_path 
  * @param {string} project_name 
@@ -139,11 +142,7 @@ function load_pipeline_metrics(workspace_directory_path, project_name) {
 function save_pipeline_metrics(workspace_directory_path, project_name, metrics_payload) {
   try {
     const metrics_path = resolve_pipeline_metrics_file_path(workspace_directory_path, project_name);
-    const parent_dir = path_library.dirname(metrics_path);
-    if (!filesystem_library.existsSync(parent_dir)) {
-      filesystem_library.mkdirSync(parent_dir, { recursive: true });
-    }
-    filesystem_library.writeFileSync(metrics_path, JSON.stringify(metrics_payload, null, 2), "utf-8");
+    write_json_file_atomically(metrics_path, metrics_payload, 2);
     return true;
   } catch (error) {
     console.error("Failed to save pipeline telemetry metrics:", error);

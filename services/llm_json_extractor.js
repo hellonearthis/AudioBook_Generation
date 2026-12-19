@@ -11,9 +11,47 @@ const filesystem_module = require("fs");
 const path_module = require("path");
 
 /**
+ * WHAT: Attempts to parse a candidate JSON string using progressively looser repair passes.
+ * WHY:  Tries untouched JSON.parse first so valid JSON is never mutated, then repairs common
+ *       local-LLM quirks (unescaped backslashes and trailing commas) in one shared helper.
+ *
+ * @param {string} raw_candidate_text
+ * @returns {{ readonly ok: true, readonly value: any } | { readonly ok: false }}
+ */
+function try_parse_json_with_repairs(raw_candidate_text) {
+  const trimmed_candidate = String(raw_candidate_text || "").trim();
+  if (!trimmed_candidate) {
+    return { ok: false };
+  }
+
+  // Pass 1: Strict unmodified JSON parse
+  try {
+    return { ok: true, value: JSON.parse(trimmed_candidate) };
+  } catch {
+    // Fall through to repair passes
+  }
+
+  // Pass 2: Repair stray backslashes not forming valid JSON escape sequences
+  const escaped_backslash_candidate = trimmed_candidate.replace(/\\([^"\\/bfnrtu])/g, "\\\\$1");
+  try {
+    return { ok: true, value: JSON.parse(escaped_backslash_candidate) };
+  } catch {
+    // Fall through to trailing-comma repair
+  }
+
+  // Pass 3: Strip trailing commas before closing } or ] (common local-LLM syntax slip)
+  const trailing_comma_stripped_candidate = escaped_backslash_candidate.replace(/,(\s*[}\]])/g, "$1");
+  try {
+    return { ok: true, value: JSON.parse(trailing_comma_stripped_candidate) };
+  } catch {
+    return { ok: false };
+  }
+}
+
+/**
  * WHAT: Extracts and parses a JSON object or array from raw, potentially noisy LLM completion text.
- * WHY:  Handles markdown code fences, unescaped characters, leading/trailing conversational text,
- *       and nested bracket balancing in a pure deterministic pipeline.
+ * WHY:  Handles multiple markdown code fences, trailing commas, unescaped characters,
+ *       leading/trailing commentary, and nested bracket balancing deterministically.
  *
  * @param {string} raw_llm_output_text - Raw string output from the LLM.
  * @param {string|null} [optional_error_log_directory_path=null] - Optional destination directory for debugging unparseable responses.
@@ -26,23 +64,19 @@ function extract_json_from_llm_response_text(raw_llm_output_text, optional_error
     throw new Error("No JSON object or array found in LLM response text.");
   }
 
-  // 1. Attempt extracting from markdown code fences first (```json ... ```)
-  const code_fence_match = clean_text_content.match(/```(?:json)?\s*([\s\S]*?)\s*```/);
-  if (code_fence_match) {
-    try {
-      const sanitized_fence_content = code_fence_match[1].trim().replace(/\\([^"\\/bfnrtu])/g, "\\\\$1");
-      return JSON.parse(sanitized_fence_content);
-    } catch (fence_parse_error) {
-      // Continue to bracket scan on fence parse failure
+  // 1. Check ALL markdown code fences (```json ... ```), not only the first one.
+  const all_code_fence_matches = clean_text_content.matchAll(/```(?:json)?\s*([\s\S]*?)\s*```/gi);
+  for (const fence_match of all_code_fence_matches) {
+    const fence_parse_result = try_parse_json_with_repairs(fence_match[1]);
+    if (fence_parse_result.ok) {
+      return fence_parse_result.value;
     }
   }
 
-  // 2. Direct parse attempt if raw text is already clean pure JSON
-  try {
-    const sanitized_direct_content = clean_text_content.replace(/\\([^"\\/bfnrtu])/g, "\\\\$1");
-    return JSON.parse(sanitized_direct_content);
-  } catch (direct_parse_error) {
-    // Continue to bracket scan
+  // 2. Direct parse attempt if raw text is already JSON
+  const direct_parse_result = try_parse_json_with_repairs(clean_text_content);
+  if (direct_parse_result.ok) {
+    return direct_parse_result.value;
   }
 
   // 3. Scan for balanced JSON blocks ({...} or [...]) within the model's textual response
@@ -107,9 +141,9 @@ function extract_json_from_llm_response_text(raw_llm_output_text, optional_error
         opening_bracket_index,
         matching_closing_bracket_index + 1
       );
-      const sanitized_json_substring = candidate_json_substring.replace(/\\([^"\\/bfnrtu])/g, "\\\\$1");
-      try {
-        const parsed_structure = JSON.parse(sanitized_json_substring);
+      const balanced_parse_result = try_parse_json_with_repairs(candidate_json_substring);
+      if (balanced_parse_result.ok) {
+        const parsed_structure = balanced_parse_result.value;
         if (typeof parsed_structure === "object" && parsed_structure !== null) {
           if (
             parsed_structure.cast ||
@@ -124,17 +158,14 @@ function extract_json_from_llm_response_text(raw_llm_output_text, optional_error
             first_valid_parsed_structure = parsed_structure;
           }
         }
-      } catch (balanced_parse_error) {
-        // Continue searching further in the text stream
       }
       text_search_offset_position = matching_closing_bracket_index + 1;
     } else {
-      const candidate_remainder_substring = clean_text_content.substring(opening_bracket_index);
-      const sanitized_remainder_substring = candidate_remainder_substring.replace(/\\([^"\\/bfnrtu])/g, "\\\\$1");
-      try {
-        return JSON.parse(sanitized_remainder_substring);
-      } catch (remainder_parse_error) {
-        // Parsing exhausted
+      const remainder_parse_result = try_parse_json_with_repairs(
+        clean_text_content.substring(opening_bracket_index)
+      );
+      if (remainder_parse_result.ok) {
+        return remainder_parse_result.value;
       }
       break;
     }
@@ -157,6 +188,7 @@ function extract_json_from_llm_response_text(raw_llm_output_text, optional_error
 }
 
 module.exports = {
+  try_parse_json_with_repairs,
   extract_json_from_llm_response_text
 };
 

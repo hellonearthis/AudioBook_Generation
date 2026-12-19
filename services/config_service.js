@@ -10,6 +10,7 @@
 const path_library = require("path");
 const filesystem_library = require("fs");
 const os_library = require("os");
+const { write_json_file_atomically } = require("./atomic_file_service");
 
 const CONFIG_FILE_NAME = "config.json";
 const ENV_FILE_NAME = ".env";
@@ -144,6 +145,10 @@ function get_resolved_configuration() {
 // WHAT: Saves user-updated configuration to config.json.
 // WHY: Allows the UI settings panel to persist custom endpoints and directories safely.
 function save_user_configuration(updated_config_object) {
+  if (!updated_config_object || typeof updated_config_object !== "object" || Array.isArray(updated_config_object)) {
+    throw new Error("Configuration update payload must be a plain object.");
+  }
+
   const project_root = path_library.resolve(__dirname, "..");
   const config_file_path = path_library.join(project_root, CONFIG_FILE_NAME);
 
@@ -159,7 +164,9 @@ function save_user_configuration(updated_config_object) {
     ...updated_config_object
   };
 
-  filesystem_library.writeFileSync(config_file_path, JSON.stringify(merged_config, null, 2), "utf8");
+  // WHAT: Write config.json atomically via the shared atomic file service.
+  // WHY:  Prevents partial writes from corrupting user settings during crashes or forced closes.
+  write_json_file_atomically(config_file_path, merged_config, 2);
   return merged_config;
 }
 

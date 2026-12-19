@@ -58,27 +58,41 @@ const RELATIONSHIP_TAXONOMY_PROMPT_PLACEHOLDERS = {
   "{{POWER_DYNAMIC_ENUM_PIPE}}": format_enum_as_pipe_list(POWER_DYNAMICS)
 };
 
-// WHAT: In-memory static cache for loaded prompt template strings.
-// WHY: Eliminates synchronous disk I/O (fs.readFileSync) on repeated LLM inference calls across novel chapters.
+// WHAT: In-memory mtimeMs-validated cache for loaded prompt template strings.
+// WHY: Eliminates synchronous disk I/O (fs.readFileSync) on repeated LLM inference calls across
+//      novel chapters while automatically picking up prompt edits without restarting the app.
 const PROMPT_TEMPLATE_CACHE = new Map();
+const LLM_REQUEST_TIMEOUT_MILLISECONDS = 600000;
 
 /**
- * WHAT: Loads and caches prompt template text from the prompts directory.
- * WHY: Returns cached template string from memory on subsequent calls with zero disk I/O overhead.
+ * WHAT: Loads and caches prompt template text from the prompts directory with mtimeMs validation.
+ * WHY: Returns cached template string from memory on subsequent calls while reloading if changed on disk.
  * 
  * @param {string} prompt_file_name 
  * @returns {string} Prompt template text content.
  */
 function get_cached_prompt_template(prompt_file_name) {
-  if (PROMPT_TEMPLATE_CACHE.has(prompt_file_name)) {
-    return PROMPT_TEMPLATE_CACHE.get(prompt_file_name);
-  }
   const prompt_file_path = path_library.join(__dirname, "..", "prompts", prompt_file_name);
-  if (!filesystem_library.existsSync(prompt_file_path)) {
-    return "";
+  let prompt_file_stats;
+  try {
+    prompt_file_stats = filesystem_library.statSync(prompt_file_path);
+  } catch (stat_error) {
+    if (stat_error && stat_error.code === "ENOENT") {
+      return "";
+    }
+    throw stat_error;
   }
+
+  const cached_template_entry = PROMPT_TEMPLATE_CACHE.get(prompt_file_name);
+  if (cached_template_entry && cached_template_entry.mtimeMs === prompt_file_stats.mtimeMs) {
+    return cached_template_entry.content;
+  }
+
   const loaded_prompt_content = filesystem_library.readFileSync(prompt_file_path, "utf8");
-  PROMPT_TEMPLATE_CACHE.set(prompt_file_name, loaded_prompt_content);
+  PROMPT_TEMPLATE_CACHE.set(prompt_file_name, {
+    mtimeMs: prompt_file_stats.mtimeMs,
+    content: loaded_prompt_content
+  });
   return loaded_prompt_content;
 }
 
@@ -112,10 +126,11 @@ function dispatch_http_post_request(target_endpoint_url_string, request_payload_
       const request_configuration_options = {
         hostname: parsed_url_object.hostname,
         port: parsed_url_object.port,
-        path: parsed_url_object.pathname,
+        // WHAT: Preserve query string parameters alongside the pathname.
+        // WHY:  Dropping parsed_url_object.search silently breaks endpoints that accept query options.
+        path: `${parsed_url_object.pathname}${parsed_url_object.search || ""}`,
         method: "POST",
         agent: llm_http_keep_alive_agent,
-        timeout: 1200000, // 20 minutes max
         headers: {
           "Content-Type": "application/json",
           "Content-Length": Buffer.byteLength(stringified_payload)
@@ -159,9 +174,9 @@ function dispatch_http_post_request(target_endpoint_url_string, request_payload_
         reject_callback_function(connection_network_error);
       });
 
-      native_http_request.setTimeout(600000, () => {
+      native_http_request.setTimeout(LLM_REQUEST_TIMEOUT_MILLISECONDS, () => {
         native_http_request.destroy();
-        reject_callback_function(new Error("LLM API request timed out after 600 seconds."));
+        reject_callback_function(new Error(`LLM API request timed out after ${LLM_REQUEST_TIMEOUT_MILLISECONDS / 1000} seconds.`));
       });
 
       native_http_request.write(stringified_payload);

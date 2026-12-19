@@ -46,23 +46,25 @@ const MINOR_CHARACTER_VOICE_PALETTE = [
  * @param {Readonly<Object>} segment - Screenplay or manuscript segment.
  * @returns {{ readonly is_inner_thought: boolean, readonly thought_text: string, readonly confidence: number, readonly delivery_cues: Readonly<Object> }}
  */
-function detect_inner_thought_content(segment) {
-  const raw_text = (segment.text || segment.content || "").trim();
-  const preceding_context = (segment.preceding_text || "").trim();
-  const direction_text = (segment.direction || "").trim().toLowerCase();
+const THOUGHT_ATTRIBUTION_REGEX = /\b(?:thought|wondered|mused|reflected|realized|said to (?:himself|herself|themselves))\b/i;
+const ITALIC_MARKDOWN_THOUGHT_REGEX = /^(\*|_)[^*_]+\1$/;
+const ITALIC_HTML_THOUGHT_REGEX = /^<i>[^<]+<\/i>$/i;
 
-  // Pattern 1: Explicit thought formatting in text (italic markers: *thought*, _thought_, <i>thought</i>)
-  const has_italic_markdown = /^(\*|_)[^*_]+(\*|_)$/.test(raw_text) || /^\*[^*]+\*$/.test(raw_text);
-  const has_italic_html = /^<i>[^<]+<\/i>$/i.test(raw_text);
+function detect_inner_thought_content(segment) {
+  const safe_segment = segment && typeof segment === "object" ? segment : {};
+  const raw_text = String(safe_segment.text || safe_segment.content || "").trim();
+  const direction_text = String(safe_segment.direction || "").trim().toLowerCase();
+
+  // Pattern 1: Explicit thought formatting in text (matching italic markers: *thought*, _thought_, <i>thought</i>)
+  const has_italic_markdown = ITALIC_MARKDOWN_THOUGHT_REGEX.test(raw_text);
+  const has_italic_html = ITALIC_HTML_THOUGHT_REGEX.test(raw_text);
 
   // Pattern 2: Thought speech tag in text or direction ("he thought", "she wondered to herself")
-  const thought_attribution_regex = /\b(?:thought|wondered|mused|reflected|realized|said to (?:himself|herself|themselves))\b/i;
-  const has_thought_verb_in_text = thought_attribution_regex.test(raw_text);
-  const has_thought_verb_in_direction = thought_attribution_regex.test(direction_text);
-  const has_thought_in_context = thought_attribution_regex.test(preceding_context);
+  const has_thought_verb_in_text = THOUGHT_ATTRIBUTION_REGEX.test(raw_text);
+  const has_thought_verb_in_direction = THOUGHT_ATTRIBUTION_REGEX.test(direction_text);
 
   const is_inner_thought = has_italic_markdown || has_italic_html || has_thought_verb_in_direction ||
-                          (segment.is_thought === true) || (has_thought_verb_in_text && segment.type !== "dialogue");
+                          (safe_segment.is_thought === true) || (has_thought_verb_in_text && safe_segment.type !== "dialogue");
 
   let cleaned_thought_text = raw_text;
   if (has_italic_markdown) {
@@ -104,8 +106,10 @@ function detect_inner_thought_content(segment) {
  * @returns {string} Valid FFmpeg filter chain string.
  */
 function resolve_acoustic_filter_chain(acoustic_context_name) {
-  const normalized_context = (acoustic_context_name || "none").trim().toLowerCase().replace(/[\s-]+/g, "_");
-  return ACOUSTIC_FILTER_PRESETS[normalized_context] || ACOUSTIC_FILTER_PRESETS.none;
+  const normalized_context = String(acoustic_context_name || "none").trim().toLowerCase().replace(/[\s-]+/g, "_");
+  return Object.hasOwn(ACOUSTIC_FILTER_PRESETS, normalized_context)
+    ? ACOUSTIC_FILTER_PRESETS[normalized_context]
+    : ACOUSTIC_FILTER_PRESETS.none;
 }
 
 /**
@@ -127,7 +131,7 @@ function resolve_epistolary_reader_speaker(epistolary_context) {
     recipient_character,
     narrator_voice = "Narrator",
     book_epistolary_policy = "sender_voice"
-  } = epistolary_context;
+  } = epistolary_context || {};
 
   switch (book_epistolary_policy) {
     case "recipient_voice":
@@ -159,12 +163,13 @@ function resolve_epistolary_reader_speaker(epistolary_context) {
  * @returns {Readonly<{ pool_id: string, base_preset: string, pitch_offset_semitones: number, speed_ratio: number }>}
  */
 function assign_minor_character_voice_pool(minor_character_name, gender_hint = "neutral") {
-  const normalized_name = (minor_character_name || "incidental").trim().toLowerCase();
-  
-  // Filter palette by gender hint if specified
+  const normalized_name = String(minor_character_name || "incidental").trim().toLowerCase();
+  const normalized_gender_hint = String(gender_hint || "neutral").trim().toLowerCase();
+
+  // WHAT: Match explicit "_male_" / "_female_" token so "male" never matches "walkon_female_*".
   const filtered_palette = MINOR_CHARACTER_VOICE_PALETTE.filter(p => {
-    if (gender_hint === "male") return p.pool_id.includes("male");
-    if (gender_hint === "female") return p.pool_id.includes("female");
+    if (normalized_gender_hint === "male") return p.pool_id.includes("_male_");
+    if (normalized_gender_hint === "female") return p.pool_id.includes("_female_");
     return true;
   });
 

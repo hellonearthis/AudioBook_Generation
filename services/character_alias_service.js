@@ -48,11 +48,12 @@ function build_character_alias_index(cast_profiles_list) {
     return {};
   }
 
-  const alias_index = {};
+  const alias_index = Object.create(null);
 
   for (let cast_index = 0; cast_index < cast_profiles_list.length; cast_index++) {
     const character_profile = cast_profiles_list[cast_index];
-    const canonical_name = (character_profile.name || "").trim();
+    if (!character_profile || typeof character_profile !== "object") continue;
+    const canonical_name = typeof character_profile.name === "string" ? character_profile.name.trim() : "";
     if (!canonical_name) continue;
 
     // Self mapping
@@ -68,7 +69,8 @@ function build_character_alias_index(cast_profiles_list) {
     }
 
     // Explicit declared aliases
-    const declared_aliases = character_profile.aliases || character_profile.alternate_names || [];
+    const raw_aliases = character_profile.aliases || character_profile.alternate_names;
+    const declared_aliases = Array.isArray(raw_aliases) ? raw_aliases : [];
     for (let alias_index_pos = 0; alias_index_pos < declared_aliases.length; alias_index_pos++) {
       const alias_string = declared_aliases[alias_index_pos];
       if (alias_string && typeof alias_string === "string") {
@@ -96,8 +98,8 @@ function resolve_speaker_alias(candidate_speaker_name, alias_index) {
   const raw_trimmed = candidate_speaker_name.trim();
   const normalized_key = normalize_alias_key(raw_trimmed);
 
-  // Exact alias match
-  if (alias_index[normalized_key]) {
+  // Exact alias match (guarded against Object.prototype keys)
+  if (alias_index && Object.hasOwn(alias_index, normalized_key) && alias_index[normalized_key]) {
     return alias_index[normalized_key];
   }
 
@@ -106,7 +108,7 @@ function resolve_speaker_alias(candidate_speaker_name, alias_index) {
     const prefix = COMMON_HONORIFIC_PREFIXES[h_index];
     if (normalized_key.startsWith(`${prefix} `)) {
       const stripped_key = normalized_key.substring(prefix.length + 1).trim();
-      if (alias_index[stripped_key]) {
+      if (alias_index && Object.hasOwn(alias_index, stripped_key) && alias_index[stripped_key]) {
         return alias_index[stripped_key];
       }
     }
@@ -129,17 +131,21 @@ function discover_potential_character_aliases(manuscript_prose_text, established
   }
 
   const discovered_suggestions = [];
+  const escape_regex_literal = (text_value) => text_value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
   for (let char_index = 0; char_index < established_character_names.length; char_index++) {
     const canonical_name = established_character_names[char_index];
-    const name_parts = canonical_name.split(/\s+/).filter(Boolean);
+    if (typeof canonical_name !== "string") continue;
+    const name_parts = canonical_name.trim().split(/\s+/).filter(Boolean);
 
     // If character has a surname (e.g., "Maren Hale"), look for "Ms. Hale", "Mrs. Hale", "Doctor Hale", etc.
     if (name_parts.length > 1) {
       const surname = name_parts[name_parts.length - 1];
+      const escaped_surname = escape_regex_literal(surname);
       for (let h_index = 0; h_index < COMMON_HONORIFIC_PREFIXES.length; h_index++) {
         const prefix = COMMON_HONORIFIC_PREFIXES[h_index];
-        const search_pattern = new RegExp(`\\b${prefix}\\s+${surname}\\b`, "gi");
+        const escaped_prefix = escape_regex_literal(prefix);
+        const search_pattern = new RegExp(`\\b${escaped_prefix}\\s+${escaped_surname}\\b`, "gi");
         const match_occurrences = (manuscript_prose_text.match(search_pattern) || []).length;
         if (match_occurrences > 0) {
           discovered_suggestions.push({
